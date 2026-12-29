@@ -10,7 +10,6 @@ export const createVisitor = async (req, res) => {
     if (photo) data.photoUrl = `/uploads/visitors/${photo.filename}`;
     if (doc) data.idProofDocumentUrl = `/uploads/visitors/${doc.filename}`;
 
-    // Validate "other" document — both text AND file required
     if (data.idProofType === "other") {
       if (!data.idProofOther) {
         return res
@@ -46,7 +45,7 @@ export const getVisitors = async (req, res) => {
             { fullName: { $regex: q, $options: "i" } },
             { email: { $regex: q, $options: "i" } },
             { phone: { $regex: q, $options: "i" } },
-            { company: { $regex: q, $options: "i" } },
+            { employmentInfo: { $regex: q, $options: "i" } },
           ],
         }
       : {};

@@ -5,7 +5,10 @@ const visitorSchema = new mongoose.Schema(
     fullName: { type: String, required: true },
     email: { type: String, required: true, lowercase: true, index: true },
     phone: { type: String, required: true },
-    company: { type: String },
+
+    // "Fresher" | "Student" | last company name worked at
+    employmentInfo: { type: String, required: true },
+
     photoUrl: { type: String },
     idProofType: {
       type: String,

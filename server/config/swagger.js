@@ -5,10 +5,10 @@ const swaggerSpec = {
     version: "1.2.0",
     description:
       "VPMS backend by **Aryan Tayade**.\n\n### Security hardening\n" +
-      "- Global rate limit 300 req / 15 min / IP (`/api/health` excluded)\n" +
-      "- OTP: 5 sends / 15 min, 10 verifies / 15 min per IP + per-email 3-try block (30 min)\n" +
+      "- Global rate limit **1000** req / 15 min / IP (`/api/health` excluded)\n" +
+      "- OTP endpoints: 3 sends / 15 min, 5 verifies / 15 min per IP + per-email 3-try block (30 min)\n" +
       "- Custom MongoDB injection sanitizer\n" +
-      "- JWT + role-based access (admin / security / employee)\n",
+      "- JWT auth: **15 min access token** (Bearer) + **7-day refresh token** (HttpOnly cookie, rotates every use)\n",
   },
   servers: [{ url: "http://localhost:5000" }],
   components: {
@@ -29,7 +29,10 @@ const swaggerSpec = {
           fullName: { type: "string" },
           email: { type: "string" },
           phone: { type: "string" },
-          company: { type: "string" },
+          employmentInfo: {
+            type: "string",
+            description: '"Fresher", "Student", or last company name worked at',
+          },
           photoUrl: { type: "string" },
           idProofType: {
             type: "string",
@@ -43,7 +46,7 @@ const swaggerSpec = {
           idProofDocumentUrl: {
             type: "string",
             description:
-              'Uploaded document path — required when idProofType="other"',
+              'Uploaded document — required when idProofType="other"',
           },
           emailVerified: { type: "boolean" },
         },
@@ -84,7 +87,7 @@ const swaggerSpec = {
                   enum: [
                     "name",
                     "phone",
-                    "company",
+                    "employment",
                     "idProof",
                     "document",
                     "purpose",
@@ -171,8 +174,37 @@ const swaggerSpec = {
     },
     "/api/auth/login": {
       post: {
-        summary: "Login → { user, token }",
+        summary: "Login → { user, token } + HttpOnly refresh cookie",
         tags: ["Auth"],
+        responses: { 200: { description: "OK" } },
+      },
+    },
+    "/api/auth/refresh": {
+      post: {
+        summary: "Rotate refresh session (HttpOnly cookie)",
+        description:
+          "Reads the `refreshToken` HttpOnly cookie automatically. Deletes old hash, issues new access + new refresh cookie. **No body needed.**",
+        tags: ["Auth"],
+        responses: {
+          200: { description: "{ user, token }" },
+          401: { $ref: "#/components/responses/Unauthorized" },
+        },
+      },
+    },
+    "/api/auth/logout": {
+      post: {
+        summary: "Logout — revoke current session",
+        tags: ["Auth"],
+        description:
+          "Deletes refresh hash + clears cookie. **No body needed.**",
+        responses: { 200: { description: "OK" } },
+      },
+    },
+    "/api/auth/logout-all": {
+      post: {
+        summary: "Logout all devices",
+        tags: ["Auth"],
+        security: [{ bearerAuth: [] }],
         responses: { 200: { description: "OK" } },
       },
     },
@@ -193,10 +225,8 @@ const swaggerSpec = {
     },
     "/api/otp/send": {
       post: {
-        summary: "Send OTP (5 / 15 min / IP)",
+        summary: "Send OTP (3 / 15 min / IP)",
         tags: ["OTP"],
-        description:
-          "Blocked emails get **429** with remaining minutes. Per-email 3-try / 30-min block stored on the Otp doc.",
         responses: {
           200: { description: "Sent" },
           429: { $ref: "#/components/responses/TooManyRequests" },
@@ -205,10 +235,8 @@ const swaggerSpec = {
     },
     "/api/otp/verify": {
       post: {
-        summary: "Verify OTP → returns verificationToken (30m)",
+        summary: "Verify OTP (5 / 15 min / IP; 3 wrong → 30-min block)",
         tags: ["OTP"],
-        description:
-          '3 wrong attempts → 429 "Too many wrong attempts. Blocked for 30 minutes."',
         responses: {
           200: { description: "OK" },
           400: { $ref: "#/components/responses/BadRequest" },
@@ -243,8 +271,6 @@ const swaggerSpec = {
         summary: "Public pre-register (x-verification-token, multipart)",
         tags: ["Appointments"],
         security: [{ verificationToken: [] }],
-        description:
-          'Email in form must match verified email. Uploads: `photo`, `idProofDocument` (required when idProofType="other").',
         responses: { 201: { description: "Created" } },
       },
     },
@@ -283,16 +309,6 @@ const swaggerSpec = {
         summary: "Reject with note (final)",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        requestBody: {
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                properties: { note: { type: "string" } },
-              },
-            },
-          },
-        },
         responses: { 200: { description: "OK" } },
       },
     },
@@ -301,50 +317,14 @@ const swaggerSpec = {
         summary: "Revert → resubmitToken + requirements",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        requestBody: {
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                properties: {
-                  reason: { type: "string" },
-                  requirements: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        field: {
-                          type: "string",
-                          enum: [
-                            "name",
-                            "phone",
-                            "company",
-                            "idProof",
-                            "document",
-                            "purpose",
-                            "scheduledAt",
-                            "location",
-                          ],
-                        },
-                        message: { type: "string" },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
         responses: { 200: { description: "{ appointment, resubmitToken }" } },
       },
     },
     "/api/appointments/{id}/resubmit": {
       put: {
-        summary: "Resubmit reverted appointment (public, x-resubmit-token)",
+        summary: "Resubmit reverted (public, x-resubmit-token)",
         tags: ["Appointments"],
         security: [{ resubmitToken: [] }],
-        description:
-          'Only allowed when status === "reverted". Validates every revertRequirement is addressed.',
         responses: { 200: { description: "OK" } },
       },
     },
@@ -353,21 +333,6 @@ const swaggerSpec = {
         summary: "Reschedule → syncs active pass window",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        description:
-          "If an `active` pass exists: recalculates `validFrom = newTime − 30min`, `validUntil = validFrom + originalDuration`. The pass validity window **is** the check-in/out window.",
-        requestBody: {
-          required: true,
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                properties: {
-                  scheduledAt: { type: "string", format: "date-time" },
-                },
-              },
-            },
-          },
-        },
         responses: {
           200: { description: "{ appointment, passUpdated, pass? }" },
         },
@@ -375,7 +340,7 @@ const swaggerSpec = {
     },
     "/api/passes/issue": {
       post: {
-        summary: "Issue pass (admin/security)",
+        summary: "Issue pass",
         tags: ["Passes"],
         security: [{ bearerAuth: [] }],
         responses: { 201: { description: "Created" } },
@@ -409,7 +374,7 @@ const swaggerSpec = {
         tags: ["CheckLogs"],
         security: [{ bearerAuth: [] }],
         responses: {
-          200: { description: "{ action, pass, visitor, log }" },
+          200: { description: "OK" },
           403: { $ref: "#/components/responses/Forbidden" },
         },
       },
@@ -434,7 +399,7 @@ const swaggerSpec = {
       get: {
         summary: "Export CSV",
         description:
-          "**Precedence:** `from/to` > `(year+month)` > `year` > `month` > `day`. Only the highest-precedence filter that matches is applied. `type=logs|appointments`.",
+          "**Precedence:** `from/to` > `(year+month)` > `year` > `month` > `day`.",
         tags: ["Reports"],
         security: [{ bearerAuth: [] }],
         parameters: [

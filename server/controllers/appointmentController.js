@@ -8,10 +8,10 @@ import User from '../models/User.js';
 import { sendAppointmentEmail } from '../services/emailService.js';
 
 const ALLOWED_REVERT_FIELDS = [
-  'name', 'phone', 'company', 'idProof', 'document', 'purpose', 'scheduledAt', 'location',
+  'name', 'phone', 'employment', 'idProof', 'document', 'purpose', 'scheduledAt', 'location',
 ];
 
-/* helpers */
+// Validate that every revertRequirement is addressed by the resubmit payload
 function validateRequirements(appt, body, files) {
   const errors = [];
   for (const req of appt.revertRequirements || []) {
@@ -22,8 +22,8 @@ function validateRequirements(appt, body, files) {
       case 'phone':
         if (!body.phone) errors.push(`Phone update required — ${req.message || 'provide new phone'}`);
         break;
-      case 'company':
-        if (!body.company) errors.push(`Company update required — ${req.message || 'provide company'}`);
+      case 'employment':
+        if (!body.employmentInfo) errors.push(`Employment info update required — ${req.message || 'provide fresher/student/last company'}`);
         break;
       case 'idProof':
         if (!body.idProofType && !body.idProofNumber) errors.push(`ID proof update required — ${req.message || 'provide new ID'}`);
@@ -45,7 +45,6 @@ function validateRequirements(appt, body, files) {
   return errors;
 }
 
-/* PUBLIC: pre-register */
 export const preRegister = async (req, res) => {
   try {
     const verifiedEmail = req.verifiedEmail;
@@ -57,17 +56,12 @@ export const preRegister = async (req, res) => {
       return res.status(400).json({ message: 'Email must match the verified email' });
     }
 
-    // "other" document validation — text + file both required
     if (body.idProofType === 'other') {
       if (!body.idProofOther) {
-        return res
-          .status(400)
-          .json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
+        return res.status(400).json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
       }
       if (!req.files?.idProofDocument?.[0]) {
-        return res
-          .status(400)
-          .json({ message: 'idProofDocument upload is required when idProofType is "other"' });
+        return res.status(400).json({ message: 'idProofDocument upload is required when idProofType is "other"' });
       }
     }
 
@@ -78,7 +72,7 @@ export const preRegister = async (req, res) => {
       fullName: body.fullName,
       email,
       phone: body.phone,
-      company: body.company,
+      employmentInfo: body.employmentInfo,
       idProofType: body.idProofType,
       idProofNumber: body.idProofNumber,
       idProofOther: body.idProofOther,
@@ -111,7 +105,6 @@ export const preRegister = async (req, res) => {
   }
 };
 
-/* EMPLOYEE/ADMIN: create (auto-approved) */
 export const createAppointment = async (req, res) => {
   try {
     const { visitor, host, purpose, location, scheduledAt, notes } = req.body;
@@ -138,7 +131,6 @@ export const createAppointment = async (req, res) => {
   }
 };
 
-/* LIST / GET */
 export const listAppointments = async (req, res) => {
   try {
     const filter = {};
@@ -160,7 +152,7 @@ export const listAppointments = async (req, res) => {
     }
 
     const appointments = await Appointment.find(filter)
-      .populate('visitor', 'fullName email phone company')
+      .populate('visitor', 'fullName email phone employmentInfo')
       .populate('host', 'name email')
       .sort({ createdAt: -1 });
 
@@ -182,12 +174,9 @@ export const getAppointment = async (req, res) => {
   }
 };
 
-/* APPROVE */
 export const approveAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id)
-      .populate('visitor')
-      .populate('host');
+    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
     if (!appt) return res.status(404).json({ message: 'Appointment not found' });
 
     appt.status = 'approved';
@@ -211,12 +200,9 @@ export const approveAppointment = async (req, res) => {
   }
 };
 
-/* REJECT (final, plain note) */
 export const rejectAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id)
-      .populate('visitor')
-      .populate('host');
+    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
     if (!appt) return res.status(404).json({ message: 'Appointment not found' });
 
     const note = (req.body.note || '').trim() || 'No reason provided';
@@ -243,17 +229,13 @@ export const rejectAppointment = async (req, res) => {
   }
 };
 
-/* REVERT (resubmit token + requirements) */
 export const revertAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id)
-      .populate('visitor')
-      .populate('host');
+    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
     if (!appt) return res.status(404).json({ message: 'Appointment not found' });
 
     const reason = (req.body.reason || '').trim() || 'No reason provided';
 
-    // Filter requirements to allowed fields
     const requirements = Array.isArray(req.body.requirements)
       ? req.body.requirements
           .filter((r) => r && ALLOWED_REVERT_FIELDS.includes(r.field))
@@ -298,7 +280,6 @@ export const revertAppointment = async (req, res) => {
   }
 };
 
-/* RESUBMIT (public, x-resubmit-token) */
 export const resubmitAppointment = async (req, res) => {
   try {
     const token = req.headers['x-resubmit-token'];
@@ -323,31 +304,24 @@ export const resubmitAppointment = async (req, res) => {
 
     const body = { ...req.body };
 
-    // Enforce all revert requirements
     const errors = validateRequirements(appt, body, req.files || {});
     if (errors.length) return res.status(400).json({ message: errors.join('; ') });
 
-    // Apply visitor updates
     if (body.fullName) visitor.fullName = body.fullName;
     if (body.phone) visitor.phone = body.phone;
-    if (body.company !== undefined) visitor.company = body.company;
+    if (body.employmentInfo !== undefined) visitor.employmentInfo = body.employmentInfo;
     if (body.idProofType) visitor.idProofType = body.idProofType;
     if (body.idProofNumber) visitor.idProofNumber = body.idProofNumber;
     if (body.idProofOther !== undefined) visitor.idProofOther = body.idProofOther;
     if (req.files?.photo?.[0]) visitor.photoUrl = `/uploads/visitors/${req.files.photo[0].filename}`;
     if (req.files?.idProofDocument?.[0]) visitor.idProofDocumentUrl = `/uploads/visitors/${req.files.idProofDocument[0].filename}`;
 
-    // Validate "other" proof after updates
     if (visitor.idProofType === 'other') {
       if (!visitor.idProofOther) {
-        return res
-          .status(400)
-          .json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
+        return res.status(400).json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
       }
       if (!visitor.idProofDocumentUrl) {
-        return res
-          .status(400)
-          .json({ message: 'idProofDocument upload is required when idProofType is "other"' });
+        return res.status(400).json({ message: 'idProofDocument upload is required when idProofType is "other"' });
       }
     }
     await visitor.save();
@@ -358,7 +332,6 @@ export const resubmitAppointment = async (req, res) => {
     appt.status = 'pending';
     await appt.save();
 
-    // Notify host
     try {
       const host = await User.findById(appt.host);
       if (host?.email) {
@@ -377,15 +350,13 @@ export const resubmitAppointment = async (req, res) => {
   }
 };
 
-/* RESCHEDULE — sync active pass window */
+// The pass validity window IS the check-in/out window — rescheduling moves it
 export const rescheduleAppointment = async (req, res) => {
   try {
     const { scheduledAt } = req.body;
     if (!scheduledAt) return res.status(400).json({ message: 'scheduledAt is required' });
 
-    const appt = await Appointment.findById(req.params.id)
-      .populate('visitor')
-      .populate('host');
+    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
     if (!appt) return res.status(404).json({ message: 'Appointment not found' });
 
     const oldTime = appt.scheduledAt;
@@ -404,14 +375,14 @@ export const rescheduleAppointment = async (req, res) => {
     });
     await appt.save();
 
-    // Only ACTIVE passes get their window moved — used/revoked/expired are untouched.
+    // Only ACTIVE passes move — used/revoked/expired stay as-is
     const pass = await Pass.findOne({ appointment: appt._id, status: 'active' });
     let passUpdated = false;
 
     if (pass) {
       const duration = pass.validUntil.getTime() - pass.validFrom.getTime();
-      pass.validFrom = new Date(newTime.getTime() - 30 * 60 * 1000); // 30 min before
-      pass.validUntil = new Date(pass.validFrom.getTime() + duration); // preserve original length
+      pass.validFrom = new Date(newTime.getTime() - 30 * 60 * 1000);
+      pass.validUntil = new Date(pass.validFrom.getTime() + duration);
       await pass.save();
       passUpdated = true;
     }

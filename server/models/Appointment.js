@@ -20,12 +20,11 @@ const appointmentSchema = new mongoose.Schema(
     rejectedAt: { type: Date },
 
     revertReason: { type: String },
-    // Structured requirements: what the visitor must update to resubmit
     revertRequirements: [
       {
         field: {
           type: String,
-          enum: ['name', 'phone', 'company', 'idProof', 'document', 'purpose', 'scheduledAt', 'location'],
+          enum: ['name', 'phone', 'employment', 'idProof', 'document', 'purpose', 'scheduledAt', 'location'],
         },
         message: { type: String },
       },

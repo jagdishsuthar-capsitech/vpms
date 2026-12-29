@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import morgan from "morgan";
+import cookieParser from "cookie-parser";
 import path from "path";
 import { fileURLToPath } from "url";
 import swaggerUi from "swagger-ui-express";
@@ -20,13 +21,20 @@ import passRoutes from "./routes/passRoutes.js";
 import checklogRoutes from "./routes/checklogRoutes.js";
 import reportRoutes from "./routes/reportRoutes.js";
 
+if (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET) {
+  console.error("FATAL: JWT_SECRET and JWT_REFRESH_SECRET must be set in .env");
+  process.exit(1);
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
 
+// credentials:true required for HttpOnly refresh cookie
 app.use(cors({ origin: process.env.CLIENT_URL || true, credentials: true }));
+app.use(cookieParser());
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(sanitize);
@@ -34,7 +42,7 @@ app.use(morgan("dev"));
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 // Health check — BEFORE global limiter
-app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.get("/api/health", (_req, res) => res.json({ status: "ok" })); // BEFORE limiter
 
 // Global rate limiter (excludes /api/health)
 app.use("/api", apiLimiter);

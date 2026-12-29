@@ -1,7 +1,7 @@
 node_modules/
 .env
-uploads/visitors/*
-uploads/passes/*
+*.log
+.DS_Store
+uploads/*
 !uploads/visitors/.gitkeep
 !uploads/passes/.gitkeep
-.DS_Store

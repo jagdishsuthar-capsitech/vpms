@@ -7,6 +7,8 @@ import Appointment from "./models/Appointment.js";
 
 const run = async () => {
   await connectDB();
+
+  // No RefreshToken collection — refresh tokens live on each User doc
   await Promise.all([
     User.deleteMany(),
     Visitor.deleteMany(),
@@ -39,7 +41,6 @@ const run = async () => {
       role: "employee",
     },
   ]);
-
   const jane = users[2];
   const bob = users[3];
 
@@ -48,7 +49,7 @@ const run = async () => {
       fullName: "Ravi Kumar",
       email: "ravi@example.com",
       phone: "9876543210",
-      company: "ACME Corp",
+      employmentInfo: "ACME Corp",
       idProofType: "aadhar",
       idProofNumber: "1234-5678-9012",
     },
@@ -56,7 +57,7 @@ const run = async () => {
       fullName: "Priya Sharma",
       email: "priya@example.com",
       phone: "9876543211",
-      company: "Globex",
+      employmentInfo: "Student",
       idProofType: "pan",
       idProofNumber: "ABCDE1234F",
     },
@@ -64,7 +65,7 @@ const run = async () => {
       fullName: "Amit Patel",
       email: "amit@example.com",
       phone: "9876543212",
-      company: "Initech",
+      employmentInfo: "Fresher",
       idProofType: "other",
       idProofOther: "Voter ID",
       idProofNumber: "VOTER123456",
@@ -104,15 +105,12 @@ const run = async () => {
     },
   ]);
 
-  console.log("\n=== SEED COMPLETE ===\n");
-  console.log("┌───────────────────────┬────────────────┬────────────┐");
+  console.log("\nSEED COMPLETE\n");
   console.log("│ Email                 │ Password       │ Role       │");
-  console.log("├───────────────────────┼────────────────┼────────────┤");
   console.log("│ admin@vpms.com        │ admin123       │ admin      │");
   console.log("│ security@vpms.com     │ security123    │ security   │");
   console.log("│ jane@vpms.com         │ employee123    │ employee   │");
   console.log("│ bob@vpms.com          │ employee123    │ employee   │");
-  console.log("└───────────────────────┴────────────────┴────────────┘\n");
 
   await mongoose.disconnect();
   process.exit(0);
