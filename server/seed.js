@@ -13,34 +13,48 @@ const run = async () => {
     Appointment.deleteMany(),
   ]);
 
+  // Staff accounts — all emailVerified:true (admin/seeder vouches)
   const users = await User.create([
     {
       name: "Admin",
       email: "admin@vpms.com",
       password: "admin123",
       role: "admin",
+      emailVerified: true,
     },
     {
       name: "Security",
       email: "security@vpms.com",
       password: "security123",
       role: "security",
+      emailVerified: true,
     },
     {
       name: "Jane Doe",
       email: "jane@vpms.com",
       password: "employee123",
       role: "employee",
+      emailVerified: true,
     },
     {
       name: "Bob Smith",
       email: "bob@vpms.com",
       password: "employee123",
       role: "employee",
+      emailVerified: true,
     },
   ]);
   const jane = users[2],
     bob = users[3];
+
+  // One visitor user account (already verified) for testing the visitor role
+  await User.create({
+    name: "Priya Sharma",
+    email: "priya@example.com",
+    password: "visitor123",
+    role: "visitor",
+    emailVerified: true,
+  });
 
   const visitors = await Visitor.create([
     {
@@ -58,6 +72,7 @@ const run = async () => {
       employmentInfo: "Student",
       idProofType: "pan",
       idProofNumber: "ABCDE1234F",
+      emailVerified: true,
     },
     {
       fullName: "Amit Patel",
@@ -85,7 +100,6 @@ const run = async () => {
       scheduledAt: tomorrow,
       slotDurationMin: 30,
       status: "approved",
-      qrToken: "seed-qr-1",
     },
     {
       visitor: visitors[1]._id,
@@ -110,6 +124,7 @@ const run = async () => {
   ]);
 
   console.log("\n=== SEED COMPLETE ===\n");
+  console.log("Staff credentials:");
   console.log("┌───────────────────────┬────────────────┬────────────┐");
   console.log("│ Email                 │ Password       │ Role       │");
   console.log("├───────────────────────┼────────────────┼────────────┤");
@@ -117,6 +132,7 @@ const run = async () => {
   console.log("│ security@vpms.com     │ security123    │ security   │");
   console.log("│ jane@vpms.com         │ employee123    │ employee   │");
   console.log("│ bob@vpms.com          │ employee123    │ employee   │");
+  console.log("│ priya@example.com     │ visitor123     │ visitor    │");
   console.log("└───────────────────────┴────────────────┴────────────┘\n");
 
   await mongoose.disconnect();

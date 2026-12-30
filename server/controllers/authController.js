@@ -2,17 +2,22 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import Otp from '../models/Otp.js';
 import { generateAccessToken, generateRefreshToken } from '../utils/generateToken.js';
+import { sendOtpEmail, sendPasswordResetEmail } from '../services/emailService.js';
 
 const COOKIE_NAME = 'refreshToken';
 const COOKIE_PATH = '/api/auth';
 const MAX_SESSIONS = 10;
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_LOCK_MINUTES = 15;
+const LOCKOUT_CAP_MINUTES = 120;   // exponential backoff cap
+const PASSWORD_RESET_MIN = 10;
 
 const DUMMY_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const hashStr = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
 const parseDuration = (str, fallbackMs) => {
   const m = String(str).match(/^(\d+)([smhd])$/);
@@ -21,9 +26,7 @@ const parseDuration = (str, fallbackMs) => {
   return Number(m[1]) * unit;
 };
 
-const refreshTtlMs = () =>
-  parseDuration(process.env.JWT_REFRESH_EXPIRES_IN || '7d', 7 * 86_400_000);
-
+const refreshTtlMs = () => parseDuration(process.env.JWT_REFRESH_EXPIRES_IN || '7d', 7 * 86_400_000);
 const refreshExpiresAt = () => new Date(Date.now() + refreshTtlMs());
 
 const setRefreshCookie = (res, token) => {
@@ -35,10 +38,8 @@ const setRefreshCookie = (res, token) => {
     path: COOKIE_PATH,
   });
 };
-
 const clearRefreshCookie = (res) => res.clearCookie(COOKIE_NAME, { path: COOKIE_PATH });
 
-// Atomic push — filters expired + caps at MAX_SESSIONS in one pipeline update
 const issueTokens = async (user, req, res) => {
   const accessToken = generateAccessToken(user._id);
   const refreshToken = generateRefreshToken(user._id);
@@ -77,23 +78,93 @@ const issueTokens = async (user, req, res) => {
 
 const publicUser = (u) => ({ id: u._id, name: u.name, email: u.email, role: u.role });
 
+// REGISTER (public → visitor role only) 
 export const register = async (req, res) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { name, email, password } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({ message: 'name, email and password are required' });
     }
-    if (await User.findOne({ email: email.toLowerCase() })) {
+    const normalized = email.toLowerCase();
+    if (await User.findOne({ email: normalized })) {
       return res.status(400).json({ message: 'Email already registered' });
     }
-    const user = await User.create({ name, email: email.toLowerCase(), password, role });
-    const token = await issueTokens(user, req, res);
-    res.status(201).json({ user: publicUser(user), token });
+
+    // Role is FORCED to visitor — admin creates other roles via /api/users
+    const user = await User.create({
+      name,
+      email: normalized,
+      password,
+      role: 'visitor',
+      emailVerified: false,
+    });
+
+    // Auto-send OTP
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const expiresAt = new Date(Date.now() + (Number(process.env.OTP_EXPIRES_MIN) || 10) * 60 * 1000);
+    await Otp.findOneAndUpdate(
+      { email: normalized },
+      { code, purpose: 'email-verify', expiresAt, verified: false, attempts: 0, blockedUntil: null },
+      { upsert: true, new: true }
+    );
+    try { await sendOtpEmail(normalized, code); } catch (e) { console.error('OTP email failed:', e.message); }
+
+    res.status(201).json({
+      user: publicUser(user),
+      needsVerification: true,
+      message: 'Registration successful. Check your email for the verification code.',
+    });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 };
 
+// VERIFY EMAIL (post-register) 
+export const verifyEmail = async (req, res) => {
+  try {
+    const { email, code } = req.body;
+    if (!email || !code) return res.status(400).json({ message: 'email and code are required' });
+    const normalized = email.toLowerCase();
+
+    const user = await User.findOne({ email: normalized });
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    if (user.emailVerified) {
+      return res.status(400).json({ message: 'Email already verified. Please log in.' });
+    }
+
+    const otp = await Otp.findOne({ email: normalized });
+    if (!otp) return res.status(400).json({ message: 'OTP not found. Request a new one.' });
+
+    if (otp.blockedUntil && otp.blockedUntil > new Date()) {
+      const remaining = Math.ceil((otp.blockedUntil - new Date()) / 60000);
+      return res.status(429).json({ message: `Blocked. Try again in ${remaining} minute(s).` });
+    }
+
+    if (otp.code !== String(code) || otp.expiresAt < new Date()) {
+      otp.attempts += 1;
+      if (otp.attempts >= 3) {
+        otp.blockedUntil = new Date(Date.now() + 30 * 60 * 1000);
+        otp.attempts = 0;
+        otp.expiresAt = new Date(otp.blockedUntil.getTime() + 60 * 1000);
+        await otp.save();
+        return res.status(429).json({ message: 'Too many wrong attempts. Blocked for 30 minutes.' });
+      }
+      await otp.save();
+      return res.status(400).json({ message: `Invalid code. ${3 - otp.attempts} attempts left.` });
+    }
+
+    await Otp.deleteOne({ _id: otp._id });
+    user.emailVerified = true;
+    await user.save();
+
+    const token = await issueTokens(user, req, res);
+    res.json({ user: publicUser(user), token, message: 'Email verified. You are logged in.' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// LOGIN 
 export const login = async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -103,7 +174,7 @@ export const login = async (req, res) => {
     const normalizedEmail = email.toLowerCase();
 
     const user = await User.findOne({ email: normalizedEmail })
-      .select('+password +failedLoginAttempts +lockUntil +lastFailedLogin');
+      .select('+password +failedLoginAttempts +lockUntil +lastFailedLogin +lockoutCount');
 
     // Per-email lock check FIRST
     if (user?.lockUntil && user.lockUntil > new Date()) {
@@ -115,13 +186,10 @@ export const login = async (req, res) => {
       });
     }
 
-    // Timing-attack protection: always run ONE bcrypt compare
+    // Timing-attack protection
     let passwordMatch = false;
-    if (user) {
-      passwordMatch = await user.comparePassword(password);
-    } else {
-      await bcrypt.compare(password, DUMMY_HASH);
-    }
+    if (user) passwordMatch = await user.comparePassword(password);
+    else await bcrypt.compare(password, DUMMY_HASH);
 
     if (!user || !passwordMatch) {
       if (user) {
@@ -129,12 +197,16 @@ export const login = async (req, res) => {
         user.lastFailedLogin = new Date();
 
         if (user.failedLoginAttempts >= MAX_LOGIN_ATTEMPTS) {
-          user.lockUntil = new Date(Date.now() + LOGIN_LOCK_MINUTES * 60 * 1000);
+          // Exponential backoff — 15, 30, 60, 120 (cap)
+          const count = (user.lockoutCount || 0) + 1;
+          const lockMin = Math.min(LOGIN_LOCK_MINUTES * Math.pow(2, count - 1), LOCKOUT_CAP_MINUTES);
+          user.lockUntil = new Date(Date.now() + lockMin * 60 * 1000);
           user.failedLoginAttempts = 0;
+          user.lockoutCount = count;
           await user.save();
           return res.status(429).json({
             success: false,
-            message: `Too many failed attempts. Account locked for ${LOGIN_LOCK_MINUTES} minutes.`,
+            message: `Too many failed attempts. Account locked for ${lockMin} minutes.`,
             lockUntil: user.lockUntil,
           });
         }
@@ -145,10 +217,20 @@ export const login = async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
+    // Email verification check (blocks unverified accounts)
+    if (!user.emailVerified) {
+      return res.status(403).json({
+        message: 'Please verify your email first.',
+        needsVerification: true,
+        email: user.email,
+      });
+    }
+
     // Success — reset counters
-    if (user.failedLoginAttempts || user.lockUntil) {
+    if (user.failedLoginAttempts || user.lockUntil || user.lockoutCount) {
       user.failedLoginAttempts = 0;
       user.lockUntil = null;
+      user.lockoutCount = 0;
       await user.save();
     }
 
@@ -159,6 +241,7 @@ export const login = async (req, res) => {
   }
 };
 
+// REFRESH 
 export const refresh = async (req, res) => {
   try {
     const incoming = req.cookies?.[COOKIE_NAME];
@@ -176,9 +259,9 @@ export const refresh = async (req, res) => {
     }
 
     const user = await User.findById(decoded.id).select('+refreshTokens');
-    if (!user) {
+    if (!user || user.isActive === false) {
       clearRefreshCookie(res);
-      return res.status(401).json({ message: 'User not found' });
+      return res.status(401).json({ message: 'User not found or inactive' });
     }
 
     const hash = hashToken(incoming);
@@ -194,7 +277,6 @@ export const refresh = async (req, res) => {
       return res.status(401).json({ message: 'Refresh token expired' });
     }
 
-    // Atomic pull — only one concurrent refresh consumes this token
     const result = await User.findOneAndUpdate(
       { _id: user._id, 'refreshTokens.tokenHash': hash },
       { $pull: { refreshTokens: { tokenHash: hash } } },
@@ -212,6 +294,7 @@ export const refresh = async (req, res) => {
   }
 };
 
+// LOGOUT 
 export const logout = async (req, res) => {
   try {
     const incoming = req.cookies?.[COOKIE_NAME];
@@ -239,11 +322,103 @@ export const logoutAll = async (req, res) => {
   }
 };
 
+// FORGOT PASSWORD 
+export const forgotPassword = async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ message: 'Email is required' });
+    const normalized = email.toLowerCase();
+
+    const user = await User.findOne({ email: normalized });
+    // Always respond with generic message — prevents email enumeration
+    if (!user) return res.json({ message: 'If the email exists, a reset code has been sent.' });
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    user.passwordResetCodeHash = hashStr(code);
+    user.passwordResetExpires = new Date(Date.now() + PASSWORD_RESET_MIN * 60 * 1000);
+    await user.save();
+
+    try { await sendPasswordResetEmail(normalized, code); } catch (e) { console.error('Reset email failed:', e.message); }
+
+    res.json({ message: 'If the email exists, a reset code has been sent.' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// RESET PASSWORD 
+export const resetPassword = async (req, res) => {
+  try {
+    const { email, code, newPassword } = req.body;
+    if (!email || !code || !newPassword) {
+      return res.status(400).json({ message: 'email, code and newPassword are required' });
+    }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    }
+
+    const user = await User.findOne({ email: email.toLowerCase() })
+      .select('+passwordResetCodeHash +passwordResetExpires');
+    if (!user) return res.status(400).json({ message: 'Invalid email or code' });
+
+    if (!user.passwordResetCodeHash || !user.passwordResetExpires) {
+      return res.status(400).json({ message: 'No reset request found. Request a new one.' });
+    }
+    if (user.passwordResetExpires < new Date()) {
+      return res.status(400).json({ message: 'Reset code expired' });
+    }
+    if (user.passwordResetCodeHash !== hashStr(code)) {
+      return res.status(400).json({ message: 'Invalid code' });
+    }
+
+    user.password = newPassword;
+    user.passwordResetCodeHash = undefined;
+    user.passwordResetExpires = undefined;
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
+    user.lockoutCount = 0;
+    // Invalidate all sessions — user must log in again
+    user.refreshTokens = [];
+    await user.save();
+
+    clearRefreshCookie(res);
+    res.json({ message: 'Password reset successful. Please log in.' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// CHANGE PASSWORD (auth) 
+export const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: 'currentPassword and newPassword are required' });
+    }
+    if (String(newPassword).length < 6) {
+      return res.status(400).json({ message: 'New password must be at least 6 characters' });
+    }
+
+    const user = await User.findById(req.user._id).select('+password');
+    const match = await user.comparePassword(currentPassword);
+    if (!match) return res.status(401).json({ message: 'Current password is incorrect' });
+
+    user.password = newPassword;
+    user.refreshTokens = [];  // invalidate all sessions
+    await user.save();
+
+    clearRefreshCookie(res);
+    res.json({ message: 'Password changed. Please log in again.' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
 export const me = (req, res) => res.json({ user: publicUser(req.user) });
 
 export const hosts = async (_req, res) => {
   try {
-    const employees = await User.find({ role: 'employee' }).select('name email');
+    const employees = await User.find({ role: 'employee', isActive: true }).select('name');
     res.json({ hosts: employees });
   } catch (err) {
     res.status(500).json({ message: err.message });

@@ -98,3 +98,23 @@ export const sendAppointmentEmail = async (to, opts) => {
     html,
   });
 };
+
+export const sendPasswordResetEmail = async (to, code) => {
+  if (!process.env.EMAIL_USER) {
+    console.log(`[DEV] Password reset code for ${to}: ${code}`);
+    return;
+  }
+  const transport = createTransport();
+  await transport.sendMail({
+    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    to,
+    subject: "Reset your VPMS password",
+    html: `
+      <div style="font-family:sans-serif;max-width:520px;margin:0 auto">
+        <h2>Reset your password</h2>
+        <p>Use this code to reset your password:</p>
+        <p style="font-size:32px;font-weight:700;letter-spacing:8px">${code}</p>
+        <p>This code expires in 10 minutes. If you didn't request this, ignore this email.</p>
+      </div>`,
+  });
+};

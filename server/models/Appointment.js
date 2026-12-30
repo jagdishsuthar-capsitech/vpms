@@ -12,7 +12,6 @@ const appointmentSchema = new mongoose.Schema(
       default: 'meeting',
     },
 
-    // Slot timing
     scheduledAt: { type: Date, required: true },
     slotDurationMin: { type: Number, default: 15, min: 5, max: 480 },
     bufferMin: { type: Number, default: 5, min: 0, max: 60 },
@@ -23,7 +22,6 @@ const appointmentSchema = new mongoose.Schema(
       enum: ['pending', 'approved', 'rejected', 'reverted', 'completed', 'cancelled'],
       default: 'pending',
     },
-    qrToken: { type: String, unique: true, sparse: true },
     notes: { type: String },
 
     rejectionNote: { type: String },
@@ -55,14 +53,12 @@ const appointmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Auto-compute slotEnd before saving
 appointmentSchema.pre('save', function () {
   if (this.scheduledAt && this.slotDurationMin) {
     this.slotEnd = new Date(this.scheduledAt.getTime() + this.slotDurationMin * 60000);
   }
 });
 
-// Fast conflict query
 appointmentSchema.index({ host: 1, scheduledAt: 1 });
 appointmentSchema.index({ host: 1, slotEnd: 1 });
 

@@ -30,10 +30,18 @@ export const issuePass = async (req, res) => {
         });
     }
 
-    // ★ Duplicate prevention
+    // ★ Reject pass for past appointments
+    if (appt.scheduledAt < new Date()) {
+      return res
+        .status(400)
+        .json({ message: "Cannot issue pass for a past appointment" });
+    }
+
+    // ★ Duplicate prevention — only truly-active passes block (validUntil > now)
     const existingActive = await Pass.findOne({
       appointment: appt._id,
       status: "active",
+      validUntil: { $gt: new Date() },
     });
     if (existingActive) {
       return res.status(409).json({
@@ -51,19 +59,16 @@ export const issuePass = async (req, res) => {
       appointment: appt._id.toString(),
     });
 
-    // ★ Slot-aligned validity window
     const graceBefore = Number(process.env.PASS_GRACE_BEFORE_MIN) || 15;
     const graceAfter = Number(process.env.PASS_GRACE_AFTER_MIN) || 30;
 
     let validFrom, validUntil;
     if (validHours) {
-      // Legacy override — explicit hours from now
       validFrom = new Date();
       validUntil = new Date(
         validFrom.getTime() + Number(validHours) * 60 * 60 * 1000,
       );
     } else {
-      // Slot-aligned: [slotStart - graceBefore, slotEnd + graceAfter]
       const slotStart = appt.scheduledAt;
       const slotEnd =
         appt.slotEnd ||
@@ -81,6 +86,7 @@ export const issuePass = async (req, res) => {
       validFrom,
       validUntil,
       status: "active",
+      isCheckedIn: false,
       issuedBy: req.user._id,
     });
 
@@ -115,23 +121,27 @@ export const issuePass = async (req, res) => {
   }
 };
 
-// ★ PII trim + effective status
+// Public pass lookup — STRIPS qrToken & qrDataUrl (secrets)
 export const getPassByCode = async (req, res) => {
   try {
     const pass = await Pass.findOne({ passCode: req.params.code.toUpperCase() })
-      .populate("visitor", "fullName photoUrl") // ← only these public fields
+      .populate("visitor", "fullName photoUrl")
       .populate({
         path: "appointment",
-        select: "purpose location scheduledAt slotEnd status",
+        select: "purpose location scheduledAt slotEnd status appointmentType",
         populate: { path: "host", select: "name" },
       });
     if (!pass) return res.status(404).json({ message: "Pass not found" });
 
-    // Compute effective status — active + past validUntil → expired
     const passObj = pass.toObject();
+    // Effective status
     if (passObj.status === "active" && passObj.validUntil < new Date()) {
       passObj.status = "expired";
     }
+    // ★ Strip secrets — the QR image and its token are only in the PDF
+    delete passObj.qrToken;
+    delete passObj.qrDataUrl;
+
     res.json({ pass: passObj });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -162,6 +172,38 @@ export const revokePass = async (req, res) => {
     pass.status = "revoked";
     await pass.save();
     res.json({ pass });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// Visitor's own passes (requires visitor role)
+export const myPasses = async (req, res) => {
+  try {
+    const Visitor = (await import("../models/Visitor.js")).default;
+    const visitor = await Visitor.findOne({
+      email: req.user.email.toLowerCase(),
+    });
+    if (!visitor) return res.json({ passes: [] });
+
+    const passes = await Pass.find({ visitor: visitor._id })
+      .populate({
+        path: "appointment",
+        select: "purpose location scheduledAt status",
+      })
+      .sort({ createdAt: -1 });
+
+    // Strip secrets + compute effective status
+    const trimmed = passes.map((p) => {
+      const obj = p.toObject();
+      if (obj.status === "active" && obj.validUntil < new Date())
+        obj.status = "expired";
+      delete obj.qrToken;
+      delete obj.qrDataUrl;
+      return obj;
+    });
+
+    res.json({ passes: trimmed });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

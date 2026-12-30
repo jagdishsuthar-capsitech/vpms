@@ -2,6 +2,7 @@ import CheckLog from "../models/CheckLog.js";
 import Appointment from "../models/Appointment.js";
 import Pass from "../models/Pass.js";
 import Visitor from "../models/Visitor.js";
+import { parseDate } from "../utils/parseDate.js";
 
 function escapeCsv(v) {
   const s = String(v ?? "");
@@ -13,6 +14,7 @@ function escapeCsv(v) {
 
 export const summary = async (_req, res) => {
   try {
+    const now = new Date();
     const [
       totalVisitors,
       totalAppointments,
@@ -30,11 +32,11 @@ export const summary = async (_req, res) => {
       Appointment.countDocuments({ status: "pending" }),
       Appointment.countDocuments({ status: "approved" }),
       Appointment.countDocuments({ status: "rejected" }),
-      Pass.countDocuments({ status: "active" }),
+      // ★ Only truly active passes
+      Pass.countDocuments({ status: "active", validUntil: { $gt: now } }),
     ]);
 
     const trend = [];
-    const now = new Date();
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now);
       d.setHours(0, 0, 0, 0);
@@ -65,43 +67,54 @@ export const summary = async (_req, res) => {
   }
 };
 
-// Precedence: from/to > (year+month) > year > month > day
 function buildDateFilter({ day, month, year, from, to }) {
   if (from || to) {
     const f = {};
-    if (from) f.$gte = new Date(from);
+    if (from) {
+      const d = parseDate(from);
+      if (!d) return { error: "Invalid from date" };
+      f.$gte = d;
+    }
     if (to) {
-      const t = new Date(to);
-      t.setHours(23, 59, 59, 999);
-      f.$lte = t;
+      const d = parseDate(to);
+      if (!d) return { error: "Invalid to date" };
+      d.setHours(23, 59, 59, 999);
+      f.$lte = d;
     }
     return f;
   }
   if (year && month) {
     const y = Number(year),
       m = Number(month);
+    if (isNaN(y) || isNaN(m) || m < 1 || m > 12)
+      return { error: "Invalid year/month" };
     return { $gte: new Date(y, m - 1, 1), $lt: new Date(y, m, 1) };
   }
   if (year) {
     const y = Number(year);
+    if (isNaN(y)) return { error: "Invalid year" };
     return { $gte: new Date(y, 0, 1), $lt: new Date(y + 1, 0, 1) };
   }
   if (month) {
-    const y = new Date().getFullYear(),
-      m = Number(month);
+    const m = Number(month);
+    if (isNaN(m) || m < 1 || m > 12) return { error: "Invalid month" };
+    const y = new Date().getFullYear();
     return { $gte: new Date(y, m - 1, 1), $lt: new Date(y, m, 1) };
   }
   if (day) {
     if (String(day).includes("-")) {
-      const d = new Date(day);
+      const d = parseDate(day);
+      if (!d) return { error: "Invalid day" };
       const s = new Date(d);
       s.setHours(0, 0, 0, 0);
       const e = new Date(d);
       e.setHours(23, 59, 59, 999);
       return { $gte: s, $lte: e };
     }
+    const dNum = Number(day);
+    if (isNaN(dNum) || dNum < 1 || dNum > 31) return { error: "Invalid day" };
     const now = new Date();
-    const d = new Date(now.getFullYear(), now.getMonth(), Number(day));
+    const d = new Date(now.getFullYear(), now.getMonth(), dNum);
     const s = new Date(d);
     s.setHours(0, 0, 0, 0);
     const e = new Date(d);
@@ -115,15 +128,17 @@ export const exportCsv = async (req, res) => {
   try {
     const { type = "logs" } = req.query;
     const dateFilter = buildDateFilter(req.query);
-    const MAX_ROWS = 10000; // ★ cap to prevent memory blowup
+    if (dateFilter?.error)
+      return res.status(400).json({ message: dateFilter.error });
 
+    const MAX_ROWS = 10000;
     let csv = "";
 
     if (type === "appointments") {
       const filter = dateFilter ? { scheduledAt: dateFilter } : {};
       const appts = await Appointment.find(filter)
         .populate("visitor", "fullName email")
-        .populate("host", "name email")
+        .populate("host", "name")
         .limit(MAX_ROWS);
 
       csv +=

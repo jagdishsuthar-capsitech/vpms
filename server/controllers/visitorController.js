@@ -1,4 +1,5 @@
 import Visitor from "../models/Visitor.js";
+import { escapeRegex } from "../utils/escapeRegex.js";
 
 export const createVisitor = async (req, res) => {
   try {
@@ -42,15 +43,14 @@ export const getVisitors = async (req, res) => {
     const filter = q
       ? {
           $or: [
-            { fullName: { $regex: q, $options: "i" } },
-            { email: { $regex: q, $options: "i" } },
-            { phone: { $regex: q, $options: "i" } },
-            { employmentInfo: { $regex: q, $options: "i" } },
+            { fullName: { $regex: escapeRegex(q), $options: "i" } },
+            { email: { $regex: escapeRegex(q), $options: "i" } },
+            { phone: { $regex: escapeRegex(q), $options: "i" } },
+            { employmentInfo: { $regex: escapeRegex(q), $options: "i" } },
           ],
         }
       : {};
 
-    // Pagination
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
     const skip = (page - 1) * limit;

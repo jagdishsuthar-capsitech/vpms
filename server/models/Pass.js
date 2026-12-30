@@ -11,9 +11,12 @@ const passSchema = new mongoose.Schema(
     validFrom: { type: Date, required: true },
     validUntil: { type: Date, required: true },
     status: { type: String, enum: ['active', 'used', 'expired', 'revoked'], default: 'active' },
+    isCheckedIn: { type: Boolean, default: false },
     issuedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true }
 );
+
+passSchema.index({ status: 1, validUntil: 1 });  // fast expire-cron query
 
 export default mongoose.model('Pass', passSchema);
