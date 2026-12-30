@@ -26,13 +26,12 @@ export const sendOtpEmail = async (to, code) => {
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
     to,
     subject: "Your VPMS Verification Code",
-    html: `
-      <div style="font-family:sans-serif;max-width:520px;margin:0 auto">
-        <h2>Verify your email</h2>
-        <p>Your one-time code is:</p>
-        <p style="font-size:32px;font-weight:700;letter-spacing:8px">${code}</p>
-        <p>This code expires in ${process.env.OTP_EXPIRES_MIN || 10} minutes.</p>
-      </div>`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:0 auto">
+      <h2>Verify your email</h2>
+      <p>Your one-time code is:</p>
+      <p style="font-size:32px;font-weight:700;letter-spacing:8px">${code}</p>
+      <p>This code expires in ${process.env.OTP_EXPIRES_MIN || 10} minutes.</p>
+    </div>`,
   });
 };
 
@@ -67,12 +66,10 @@ export const sendAppointmentEmail = async (to, opts) => {
            scheduled at <strong>${when}</strong> is now
            <strong style="color:${color}">${status}</strong>.</p>`;
 
-  // Rejected — plain "Note : - ..." line
   if (status === "rejected" && note) {
     html += `<p style="margin-top:16px"><strong>Note : - </strong>${note}</p>`;
   }
 
-  // Reverted — reason + required updates list + resubmit button
   if (status === "reverted" && revertReason) {
     html += `<p style="margin-top:16px"><strong>Revert Reason : - </strong>${revertReason}</p>`;
     if (Array.isArray(revertRequirements) && revertRequirements.length) {

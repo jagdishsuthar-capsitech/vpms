@@ -7,8 +7,6 @@ import Appointment from "./models/Appointment.js";
 
 const run = async () => {
   await connectDB();
-
-  // No RefreshToken collection — refresh tokens live on each User doc
   await Promise.all([
     User.deleteMany(),
     Visitor.deleteMany(),
@@ -41,8 +39,8 @@ const run = async () => {
       role: "employee",
     },
   ]);
-  const jane = users[2];
-  const bob = users[3];
+  const jane = users[2],
+    bob = users[3];
 
   const visitors = await Visitor.create([
     {
@@ -83,16 +81,20 @@ const run = async () => {
       host: jane._id,
       purpose: "Vendor meeting",
       location: "Room 101",
+      appointmentType: "meeting",
       scheduledAt: tomorrow,
+      slotDurationMin: 30,
       status: "approved",
       qrToken: "seed-qr-1",
     },
     {
       visitor: visitors[1]._id,
       host: bob._id,
-      purpose: "Interview — Frontend Engineer",
+      purpose: "Frontend interview",
       location: "HR Office",
+      appointmentType: "interview",
       scheduledAt: tomorrow,
+      slotDurationMin: 15,
       status: "pending",
     },
     {
@@ -100,17 +102,22 @@ const run = async () => {
       host: jane._id,
       purpose: "Delivery drop-off",
       location: "Reception",
+      appointmentType: "delivery",
       scheduledAt: later,
+      slotDurationMin: 15,
       status: "pending",
     },
   ]);
 
-  console.log("\nSEED COMPLETE\n");
+  console.log("\n=== SEED COMPLETE ===\n");
+  console.log("┌───────────────────────┬────────────────┬────────────┐");
   console.log("│ Email                 │ Password       │ Role       │");
+  console.log("├───────────────────────┼────────────────┼────────────┤");
   console.log("│ admin@vpms.com        │ admin123       │ admin      │");
   console.log("│ security@vpms.com     │ security123    │ security   │");
   console.log("│ jane@vpms.com         │ employee123    │ employee   │");
   console.log("│ bob@vpms.com          │ employee123    │ employee   │");
+  console.log("└───────────────────────┴────────────────┴────────────┘\n");
 
   await mongoose.disconnect();
   process.exit(0);

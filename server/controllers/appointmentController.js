@@ -1,72 +1,188 @@
-import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
+import jwt from "jsonwebtoken";
+import { v4 as uuidv4 } from "uuid";
 
-import Appointment from '../models/Appointment.js';
-import Visitor from '../models/Visitor.js';
-import Pass from '../models/Pass.js';
-import User from '../models/User.js';
-import { sendAppointmentEmail } from '../services/emailService.js';
+import Appointment from "../models/Appointment.js";
+import Visitor from "../models/Visitor.js";
+import Pass from "../models/Pass.js";
+import User from "../models/User.js";
+import { sendAppointmentEmail } from "../services/emailService.js";
 
 const ALLOWED_REVERT_FIELDS = [
-  'name', 'phone', 'employment', 'idProof', 'document', 'purpose', 'scheduledAt', 'location',
+  "name",
+  "phone",
+  "employment",
+  "idProof",
+  "document",
+  "purpose",
+  "scheduledAt",
+  "location",
 ];
 
-// Validate that every revertRequirement is addressed by the resubmit payload
+// helpers
+async function findConflict(
+  hostId,
+  scheduledAt,
+  slotDurationMin,
+  bufferMin = 5,
+  excludeId = null,
+) {
+  const start = new Date(scheduledAt);
+  const end = new Date(start.getTime() + slotDurationMin * 60000);
+  const buf = bufferMin * 60000;
+
+  const query = {
+    host: hostId,
+    status: { $in: ["pending", "approved"] },
+    $or: [
+      // New docs with slotEnd
+      {
+        slotEnd: { $exists: true },
+        scheduledAt: { $lt: new Date(end.getTime() + buf) },
+        slotEnd: { $gt: new Date(start.getTime() - buf) },
+      },
+      // Old docs without slotEnd — fall back to ±buffer window
+      {
+        slotEnd: { $exists: false },
+        scheduledAt: {
+          $gte: new Date(start.getTime() - buf),
+          $lte: new Date(end.getTime() + buf),
+        },
+      },
+    ],
+  };
+  if (excludeId) query._id = { $ne: excludeId };
+  return Appointment.findOne(query);
+}
+
+// Validate every revertRequirement is addressed by the resubmit payload
 function validateRequirements(appt, body, files) {
   const errors = [];
   for (const req of appt.revertRequirements || []) {
     switch (req.field) {
-      case 'name':
-        if (!body.fullName) errors.push(`Name update required — ${req.message || 'provide new full name'}`);
+      case "name":
+        if (!body.fullName)
+          errors.push(
+            `Name update required — ${req.message || "provide new full name"}`,
+          );
         break;
-      case 'phone':
-        if (!body.phone) errors.push(`Phone update required — ${req.message || 'provide new phone'}`);
+      case "phone":
+        if (!body.phone)
+          errors.push(
+            `Phone update required — ${req.message || "provide new phone"}`,
+          );
         break;
-      case 'employment':
-        if (!body.employmentInfo) errors.push(`Employment info update required — ${req.message || 'provide fresher/student/last company'}`);
+      case "employment":
+        if (!body.employmentInfo)
+          errors.push(
+            `Employment info update required — ${req.message || "provide fresher/student/last company"}`,
+          );
         break;
-      case 'idProof':
-        if (!body.idProofType && !body.idProofNumber) errors.push(`ID proof update required — ${req.message || 'provide new ID'}`);
+      case "idProof":
+        if (!body.idProofType && !body.idProofNumber)
+          errors.push(
+            `ID proof update required — ${req.message || "provide new ID"}`,
+          );
         break;
-      case 'document':
-        if (!files?.idProofDocument?.[0]) errors.push(`Document upload required — ${req.message || 'upload new document'}`);
+      case "document":
+        if (!files?.idProofDocument?.[0])
+          errors.push(
+            `Document upload required — ${req.message || "upload new document"}`,
+          );
         break;
-      case 'purpose':
-        if (!body.purpose) errors.push(`Purpose update required — ${req.message || 'provide purpose'}`);
+      case "purpose":
+        if (!body.purpose)
+          errors.push(
+            `Purpose update required — ${req.message || "provide purpose"}`,
+          );
         break;
-      case 'scheduledAt':
-        if (!body.scheduledAt) errors.push(`Scheduled time update required — ${req.message || 'provide new time'}`);
+      case "scheduledAt":
+        if (!body.scheduledAt)
+          errors.push(
+            `Scheduled time update required — ${req.message || "provide new time"}`,
+          );
         break;
-      case 'location':
-        if (!body.location) errors.push(`Location update required — ${req.message || 'provide location'}`);
+      case "location":
+        if (!body.location)
+          errors.push(
+            `Location update required — ${req.message || "provide location"}`,
+          );
         break;
     }
   }
   return errors;
 }
 
+// Revoke any active pass for an appointment — called on reject/revert
+async function revokeActivePasses(appointmentId) {
+  await Pass.updateMany(
+    { appointment: appointmentId, status: "active" },
+    { $set: { status: "revoked" } },
+  );
+}
+
+// PUBLIC pre-register
 export const preRegister = async (req, res) => {
   try {
     const verifiedEmail = req.verifiedEmail;
-    if (!verifiedEmail) return res.status(401).json({ message: 'Verification required' });
+    if (!verifiedEmail)
+      return res.status(401).json({ message: "Verification required" });
 
     const body = { ...req.body };
-    const email = (body.email || '').toLowerCase();
+    const email = (body.email || "").toLowerCase();
     if (email !== verifiedEmail) {
-      return res.status(400).json({ message: 'Email must match the verified email' });
+      return res
+        .status(400)
+        .json({ message: "Email must match the verified email" });
     }
 
-    if (body.idProofType === 'other') {
+    if (body.idProofType === "other") {
       if (!body.idProofOther) {
-        return res.status(400).json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
+        return res
+          .status(400)
+          .json({
+            message:
+              'idProofOther (which document) is required when idProofType is "other"',
+          });
       }
       if (!req.files?.idProofDocument?.[0]) {
-        return res.status(400).json({ message: 'idProofDocument upload is required when idProofType is "other"' });
+        return res
+          .status(400)
+          .json({
+            message:
+              'idProofDocument upload is required when idProofType is "other"',
+          });
       }
     }
 
     const host = await User.findById(body.host);
-    if (!host) return res.status(400).json({ message: 'Invalid host' });
+    if (!host) return res.status(400).json({ message: "Invalid host" });
+
+    // Future-date validation
+    const scheduledAt = new Date(body.scheduledAt);
+    if (!body.scheduledAt || isNaN(scheduledAt.getTime())) {
+      return res.status(400).json({ message: "Valid scheduledAt is required" });
+    }
+    if (scheduledAt <= new Date()) {
+      return res
+        .status(400)
+        .json({ message: "scheduledAt must be in the future" });
+    }
+
+    const slotDurationMin = Number(body.slotDurationMin) || 15;
+    const bufferMin = Number(body.bufferMin) || 5;
+
+    // Conflict check
+    const conflict = await findConflict(
+      host._id,
+      scheduledAt,
+      slotDurationMin,
+      bufferMin,
+    );
+    if (conflict) {
+      return res.status(409).json({
+        message: `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
+      });
+    }
 
     const visitorData = {
       fullName: body.fullName,
@@ -78,8 +194,10 @@ export const preRegister = async (req, res) => {
       idProofOther: body.idProofOther,
       emailVerified: true,
     };
-    if (req.files?.photo?.[0]) visitorData.photoUrl = `/uploads/visitors/${req.files.photo[0].filename}`;
-    if (req.files?.idProofDocument?.[0]) visitorData.idProofDocumentUrl = `/uploads/visitors/${req.files.idProofDocument[0].filename}`;
+    if (req.files?.photo?.[0])
+      visitorData.photoUrl = `/uploads/visitors/${req.files.photo[0].filename}`;
+    if (req.files?.idProofDocument?.[0])
+      visitorData.idProofDocumentUrl = `/uploads/visitors/${req.files.idProofDocument[0].filename}`;
 
     let visitor = await Visitor.findOne({ email });
     if (visitor) {
@@ -94,8 +212,11 @@ export const preRegister = async (req, res) => {
       host: host._id,
       purpose: body.purpose,
       location: body.location,
-      scheduledAt: new Date(body.scheduledAt),
-      status: 'pending',
+      appointmentType: body.appointmentType || "meeting",
+      scheduledAt,
+      slotDurationMin,
+      bufferMin,
+      status: "pending",
       notes: body.notes,
     });
 
@@ -105,20 +226,64 @@ export const preRegister = async (req, res) => {
   }
 };
 
+// EMPLOYEE/ADMIN create (auto-approved)
 export const createAppointment = async (req, res) => {
   try {
-    const { visitor, host, purpose, location, scheduledAt, notes } = req.body;
-    if (!visitor || !host) {
-      return res.status(400).json({ message: 'visitor and host are required' });
+    const {
+      visitor: visitorId,
+      host: hostId,
+      purpose,
+      location,
+      scheduledAt,
+      notes,
+    } = req.body;
+    if (!visitorId || !hostId) {
+      return res.status(400).json({ message: "visitor and host are required" });
+    }
+
+    // Validate visitor + host exist
+    const visitor = await Visitor.findById(visitorId);
+    if (!visitor) return res.status(400).json({ message: "Visitor not found" });
+    const host = await User.findById(hostId);
+    if (!host) return res.status(400).json({ message: "Host not found" });
+
+    // Future-date validation
+    const scheduled = new Date(scheduledAt);
+    if (!scheduledAt || isNaN(scheduled.getTime())) {
+      return res.status(400).json({ message: "Valid scheduledAt is required" });
+    }
+    if (scheduled <= new Date()) {
+      return res
+        .status(400)
+        .json({ message: "scheduledAt must be in the future" });
+    }
+
+    const slotDurationMin = Number(req.body.slotDurationMin) || 15;
+    const bufferMin = Number(req.body.bufferMin) || 5;
+
+    // Conflict check
+    const conflict = await findConflict(
+      host._id,
+      scheduled,
+      slotDurationMin,
+      bufferMin,
+    );
+    if (conflict) {
+      return res.status(409).json({
+        message: `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
+      });
     }
 
     const appointment = await Appointment.create({
-      visitor,
-      host,
+      visitor: visitor._id,
+      host: host._id,
       purpose,
       location,
-      scheduledAt: new Date(scheduledAt),
-      status: 'approved',
+      appointmentType: req.body.appointmentType || "meeting",
+      scheduledAt: scheduled,
+      slotDurationMin,
+      bufferMin,
+      status: "approved",
       notes,
       qrToken: uuidv4(),
       approvedBy: req.user._id,
@@ -131,6 +296,7 @@ export const createAppointment = async (req, res) => {
   }
 };
 
+// LIST / GET
 export const listAppointments = async (req, res) => {
   try {
     const filter = {};
@@ -139,24 +305,39 @@ export const listAppointments = async (req, res) => {
 
     if (req.query.date) {
       const d = new Date(req.query.date);
-      const start = new Date(d); start.setHours(0, 0, 0, 0);
-      const end = new Date(d); end.setHours(23, 59, 59, 999);
+      const start = new Date(d);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(d);
+      end.setHours(23, 59, 59, 999);
       filter.scheduledAt = { $gte: start, $lte: end };
     }
 
     if (req.query.q) {
       filter.$or = [
-        { purpose: { $regex: req.query.q, $options: 'i' } },
-        { location: { $regex: req.query.q, $options: 'i' } },
+        { purpose: { $regex: req.query.q, $options: "i" } },
+        { location: { $regex: req.query.q, $options: "i" } },
       ];
     }
 
-    const appointments = await Appointment.find(filter)
-      .populate('visitor', 'fullName email phone employmentInfo')
-      .populate('host', 'name email')
-      .sort({ createdAt: -1 });
+    // Pagination
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
 
-    res.json({ appointments });
+    const [appointments, total] = await Promise.all([
+      Appointment.find(filter)
+        .populate("visitor", "fullName email phone employmentInfo")
+        .populate("host", "name email")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      Appointment.countDocuments(filter),
+    ]);
+
+    res.json({
+      appointments,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -165,21 +346,26 @@ export const listAppointments = async (req, res) => {
 export const getAppointment = async (req, res) => {
   try {
     const appointment = await Appointment.findById(req.params.id)
-      .populate('visitor')
-      .populate('host', 'name email');
-    if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
+      .populate("visitor")
+      .populate("host", "name email");
+    if (!appointment)
+      return res.status(404).json({ message: "Appointment not found" });
     res.json({ appointment });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 };
 
+// APPROVE
 export const approveAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
-    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
+    const appt = await Appointment.findById(req.params.id)
+      .populate("visitor")
+      .populate("host");
+    if (!appt)
+      return res.status(404).json({ message: "Appointment not found" });
 
-    appt.status = 'approved';
+    appt.status = "approved";
     appt.qrToken = appt.qrToken || uuidv4();
     appt.approvedBy = req.user._id;
     appt.approvedAt = new Date();
@@ -188,11 +374,13 @@ export const approveAppointment = async (req, res) => {
     try {
       await sendAppointmentEmail(appt.visitor.email, {
         visitorName: appt.visitor.fullName,
-        status: 'approved',
+        status: "approved",
         scheduledAt: appt.scheduledAt,
         hostName: appt.host?.name,
       });
-    } catch (e) { console.error('Email failed:', e.message); }
+    } catch (e) {
+      console.error("Email failed:", e.message);
+    }
 
     res.json({ appointment: appt });
   } catch (err) {
@@ -200,28 +388,37 @@ export const approveAppointment = async (req, res) => {
   }
 };
 
+// REJECT (auto-revokes active pass)
 export const rejectAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
-    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
+    const appt = await Appointment.findById(req.params.id)
+      .populate("visitor")
+      .populate("host");
+    if (!appt)
+      return res.status(404).json({ message: "Appointment not found" });
 
-    const note = (req.body.note || '').trim() || 'No reason provided';
+    const note = (req.body.note || "").trim() || "No reason provided";
 
-    appt.status = 'rejected';
+    appt.status = "rejected";
     appt.rejectionNote = note;
     appt.rejectedBy = req.user._id;
     appt.rejectedAt = new Date();
     await appt.save();
 
+    // Revoke any active pass
+    await revokeActivePasses(appt._id);
+
     try {
       await sendAppointmentEmail(appt.visitor.email, {
         visitorName: appt.visitor.fullName,
-        status: 'rejected',
+        status: "rejected",
         scheduledAt: appt.scheduledAt,
         hostName: appt.host?.name,
         note,
       });
-    } catch (e) { console.error('Email failed:', e.message); }
+    } catch (e) {
+      console.error("Email failed:", e.message);
+    }
 
     res.json({ appointment: appt });
   } catch (err) {
@@ -229,50 +426,59 @@ export const rejectAppointment = async (req, res) => {
   }
 };
 
+// REVERT (auto-revokes active pass)
 export const revertAppointment = async (req, res) => {
   try {
-    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
-    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
+    const appt = await Appointment.findById(req.params.id)
+      .populate("visitor")
+      .populate("host");
+    if (!appt)
+      return res.status(404).json({ message: "Appointment not found" });
 
-    const reason = (req.body.reason || '').trim() || 'No reason provided';
+    const reason = (req.body.reason || "").trim() || "No reason provided";
 
     const requirements = Array.isArray(req.body.requirements)
       ? req.body.requirements
           .filter((r) => r && ALLOWED_REVERT_FIELDS.includes(r.field))
-          .map((r) => ({ field: r.field, message: (r.message || '').trim() }))
+          .map((r) => ({ field: r.field, message: (r.message || "").trim() }))
       : [];
 
-    appt.status = 'reverted';
+    appt.status = "reverted";
     appt.revertReason = reason;
     appt.revertRequirements = requirements;
     appt.revertedBy = req.user._id;
     appt.revertedAt = new Date();
     await appt.save();
 
+    // Revoke any active pass
+    await revokeActivePasses(appt._id);
+
     const resubmitToken = jwt.sign(
       {
         appointmentId: appt._id.toString(),
         email: appt.visitor.email,
-        purpose: 'resubmit',
+        purpose: "resubmit",
       },
       process.env.JWT_SECRET,
-      { expiresIn: '7d' }
+      { expiresIn: "7d" },
     );
 
-    const base = process.env.CLIENT_URL || 'http://localhost:5173';
+    const base = process.env.CLIENT_URL || "http://localhost:5173";
     const resubmitUrl = `${base}/resubmit?token=${resubmitToken}`;
 
     try {
       await sendAppointmentEmail(appt.visitor.email, {
         visitorName: appt.visitor.fullName,
-        status: 'reverted',
+        status: "reverted",
         scheduledAt: appt.scheduledAt,
         hostName: appt.host?.name,
         revertReason: reason,
         revertRequirements: requirements,
         resubmitUrl,
       });
-    } catch (e) { console.error('Email failed:', e.message); }
+    } catch (e) {
+      console.error("Email failed:", e.message);
+    }
 
     res.json({ appointment: appt, resubmitToken });
   } catch (err) {
@@ -280,48 +486,105 @@ export const revertAppointment = async (req, res) => {
   }
 };
 
+// RESUBMIT (public, x-resubmit-token)
 export const resubmitAppointment = async (req, res) => {
   try {
-    const token = req.headers['x-resubmit-token'];
-    if (!token) return res.status(401).json({ message: 'Resubmit token required' });
+    const token = req.headers["x-resubmit-token"];
+    if (!token)
+      return res.status(401).json({ message: "Resubmit token required" });
 
     let decoded;
-    try { decoded = jwt.verify(token, process.env.JWT_SECRET); }
-    catch { return res.status(401).json({ message: 'Invalid or expired resubmit token' }); }
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch {
+      return res
+        .status(401)
+        .json({ message: "Invalid or expired resubmit token" });
+    }
 
-    if (decoded.purpose !== 'resubmit') {
-      return res.status(401).json({ message: 'Invalid token purpose' });
+    if (decoded.purpose !== "resubmit") {
+      return res.status(401).json({ message: "Invalid token purpose" });
+    }
+
+    // ★ Fix: token's appointmentId must match the :id in the URL
+    if (req.params.id !== decoded.appointmentId) {
+      return res
+        .status(400)
+        .json({ message: "Token does not match appointment ID" });
     }
 
     const appt = await Appointment.findById(decoded.appointmentId);
-    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
-    if (appt.status !== 'reverted') {
-      return res.status(400).json({ message: 'Only reverted appointments can be resubmitted' });
+    if (!appt)
+      return res.status(404).json({ message: "Appointment not found" });
+    if (appt.status !== "reverted") {
+      return res
+        .status(400)
+        .json({ message: "Only reverted appointments can be resubmitted" });
     }
 
     const visitor = await Visitor.findById(appt.visitor);
-    if (!visitor) return res.status(404).json({ message: 'Visitor not found' });
+    if (!visitor) return res.status(404).json({ message: "Visitor not found" });
 
     const body = { ...req.body };
 
     const errors = validateRequirements(appt, body, req.files || {});
-    if (errors.length) return res.status(400).json({ message: errors.join('; ') });
+    if (errors.length)
+      return res.status(400).json({ message: errors.join("; ") });
+
+    // If scheduledAt is being changed, validate future + conflict
+    if (body.scheduledAt) {
+      const newTime = new Date(body.scheduledAt);
+      if (isNaN(newTime.getTime())) {
+        return res.status(400).json({ message: "Invalid scheduledAt" });
+      }
+      if (newTime <= new Date()) {
+        return res
+          .status(400)
+          .json({ message: "scheduledAt must be in the future" });
+      }
+      const conflict = await findConflict(
+        appt.host,
+        newTime,
+        appt.slotDurationMin || 15,
+        appt.bufferMin || 5,
+        appt._id,
+      );
+      if (conflict) {
+        return res.status(409).json({
+          message: `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
+        });
+      }
+    }
 
     if (body.fullName) visitor.fullName = body.fullName;
     if (body.phone) visitor.phone = body.phone;
-    if (body.employmentInfo !== undefined) visitor.employmentInfo = body.employmentInfo;
+    if (body.employmentInfo !== undefined)
+      visitor.employmentInfo = body.employmentInfo;
     if (body.idProofType) visitor.idProofType = body.idProofType;
     if (body.idProofNumber) visitor.idProofNumber = body.idProofNumber;
-    if (body.idProofOther !== undefined) visitor.idProofOther = body.idProofOther;
-    if (req.files?.photo?.[0]) visitor.photoUrl = `/uploads/visitors/${req.files.photo[0].filename}`;
-    if (req.files?.idProofDocument?.[0]) visitor.idProofDocumentUrl = `/uploads/visitors/${req.files.idProofDocument[0].filename}`;
+    if (body.idProofOther !== undefined)
+      visitor.idProofOther = body.idProofOther;
+    if (req.files?.photo?.[0])
+      visitor.photoUrl = `/uploads/visitors/${req.files.photo[0].filename}`;
+    if (req.files?.idProofDocument?.[0])
+      visitor.idProofDocumentUrl = `/uploads/visitors/${req.files.idProofDocument[0].filename}`;
 
-    if (visitor.idProofType === 'other') {
+    if (visitor.idProofType === "other") {
       if (!visitor.idProofOther) {
-        return res.status(400).json({ message: 'idProofOther (which document) is required when idProofType is "other"' });
+        return res
+          .status(400)
+          .json({
+            message:
+              'idProofOther (which document) is required when idProofType is "other"',
+          });
       }
       if (!visitor.idProofDocumentUrl) {
-        return res.status(400).json({ message: 'idProofDocument upload is required when idProofType is "other"' });
+        return res
+          .status(400)
+          .json({
+            message:
+              'idProofDocument upload is required when idProofType is "other"',
+          });
       }
     }
     await visitor.save();
@@ -329,7 +592,7 @@ export const resubmitAppointment = async (req, res) => {
     if (body.purpose) appt.purpose = body.purpose;
     if (body.scheduledAt) appt.scheduledAt = new Date(body.scheduledAt);
     if (body.location !== undefined) appt.location = body.location;
-    appt.status = 'pending';
+    appt.status = "pending";
     await appt.save();
 
     try {
@@ -337,12 +600,14 @@ export const resubmitAppointment = async (req, res) => {
       if (host?.email) {
         await sendAppointmentEmail(host.email, {
           visitorName: visitor.fullName,
-          status: 'pending',
+          status: "pending",
           scheduledAt: appt.scheduledAt,
           hostName: host.name,
         });
       }
-    } catch (e) { console.error('Email failed:', e.message); }
+    } catch (e) {
+      console.error("Email failed:", e.message);
+    }
 
     res.json({ appointment: appt, visitor });
   } catch (err) {
@@ -350,22 +615,48 @@ export const resubmitAppointment = async (req, res) => {
   }
 };
 
-// The pass validity window IS the check-in/out window — rescheduling moves it
+// RESCHEDULE (with conflict + pass window sync)
 export const rescheduleAppointment = async (req, res) => {
   try {
     const { scheduledAt } = req.body;
-    if (!scheduledAt) return res.status(400).json({ message: 'scheduledAt is required' });
+    if (!scheduledAt)
+      return res.status(400).json({ message: "scheduledAt is required" });
 
-    const appt = await Appointment.findById(req.params.id).populate('visitor').populate('host');
-    if (!appt) return res.status(404).json({ message: 'Appointment not found' });
+    const appt = await Appointment.findById(req.params.id)
+      .populate("visitor")
+      .populate("host");
+    if (!appt)
+      return res.status(404).json({ message: "Appointment not found" });
 
-    const oldTime = appt.scheduledAt;
     const newTime = new Date(scheduledAt);
     if (isNaN(newTime.getTime())) {
-      return res.status(400).json({ message: 'Invalid scheduledAt' });
+      return res.status(400).json({ message: "Invalid scheduledAt" });
+    }
+    if (newTime <= new Date()) {
+      return res
+        .status(400)
+        .json({ message: "scheduledAt must be in the future" });
     }
 
+    // Conflict check (excluding self)
+    const conflict = await findConflict(
+      appt.host._id,
+      newTime,
+      appt.slotDurationMin || 15,
+      appt.bufferMin || 5,
+      appt._id,
+    );
+    if (conflict) {
+      return res.status(409).json({
+        message: `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
+      });
+    }
+
+    const oldTime = appt.scheduledAt;
     appt.scheduledAt = newTime;
+    appt.slotEnd = new Date(
+      newTime.getTime() + (appt.slotDurationMin || 15) * 60000,
+    );
     appt.rescheduleHistory = appt.rescheduleHistory || [];
     appt.rescheduleHistory.push({
       oldTime,
@@ -375,29 +666,35 @@ export const rescheduleAppointment = async (req, res) => {
     });
     await appt.save();
 
-    // Only ACTIVE passes move — used/revoked/expired stay as-is
-    const pass = await Pass.findOne({ appointment: appt._id, status: 'active' });
+    // Sync ONLY active passes — used/revoked/expired untouched
+    const pass = await Pass.findOne({
+      appointment: appt._id,
+      status: "active",
+    });
     let passUpdated = false;
 
     if (pass) {
-      const duration = pass.validUntil.getTime() - pass.validFrom.getTime();
-      pass.validFrom = new Date(newTime.getTime() - 30 * 60 * 1000);
-      pass.validUntil = new Date(pass.validFrom.getTime() + duration);
+      const graceBefore = Number(process.env.PASS_GRACE_BEFORE_MIN) || 15;
+      const graceAfter = Number(process.env.PASS_GRACE_AFTER_MIN) || 30;
+      pass.validFrom = new Date(newTime.getTime() - graceBefore * 60000);
+      pass.validUntil = new Date(appt.slotEnd.getTime() + graceAfter * 60000);
       await pass.save();
       passUpdated = true;
     }
 
     if (passUpdated) {
       try {
-        const base = process.env.CLIENT_URL || 'http://localhost:5173';
+        const base = process.env.CLIENT_URL || "http://localhost:5173";
         await sendAppointmentEmail(appt.visitor.email, {
           visitorName: appt.visitor.fullName,
-          status: 'approved',
+          status: "approved",
           scheduledAt: newTime,
           hostName: appt.host?.name,
           passUrl: `${base}/pass/${pass.passCode}`,
         });
-      } catch (e) { console.error('Email failed:', e.message); }
+      } catch (e) {
+        console.error("Email failed:", e.message);
+      }
     }
 
     res.json({

@@ -4,11 +4,12 @@ const swaggerSpec = {
     title: "Visitor Pass Management System API",
     version: "1.2.0",
     description:
-      "VPMS backend by **Aryan Tayade**.\n\n### Security hardening\n" +
-      "- Global rate limit **1000** req / 15 min / IP (`/api/health` excluded)\n" +
-      "- OTP endpoints: 3 sends / 15 min, 5 verifies / 15 min per IP + per-email 3-try block (30 min)\n" +
-      "- Custom MongoDB injection sanitizer\n" +
-      "- JWT auth: **15 min access token** (Bearer) + **7-day refresh token** (HttpOnly cookie, rotates every use)\n",
+      "VPMS backend by **Aryan Tayade**.\n\n### Security\n" +
+      "- Global rate limit **1000** / 15 min / IP\n" +
+      "- Per-IP auth limit (10 fails / 15 min) + per-email lock (5 fails → 15 min)\n" +
+      "- OTP: 3 sends / 15 min, 5 verifies / 15 min + per-email 3-try → 30 min block\n" +
+      "- Mongo injection sanitizer + helmet\n" +
+      "- JWT: 15m access + 7d refresh (HttpOnly cookie, rotates on use)\n",
   },
   servers: [{ url: "http://localhost:5000" }],
   components: {
@@ -21,141 +22,6 @@ const swaggerSpec = {
       },
       resubmitToken: { type: "apiKey", in: "header", name: "x-resubmit-token" },
     },
-    schemas: {
-      Visitor: {
-        type: "object",
-        properties: {
-          _id: { type: "string" },
-          fullName: { type: "string" },
-          email: { type: "string" },
-          phone: { type: "string" },
-          employmentInfo: {
-            type: "string",
-            description: '"Fresher", "Student", or last company name worked at',
-          },
-          photoUrl: { type: "string" },
-          idProofType: {
-            type: "string",
-            enum: ["aadhar", "pan", "passport", "driving", "other"],
-          },
-          idProofNumber: { type: "string" },
-          idProofOther: {
-            type: "string",
-            description: 'Which document — required when idProofType="other"',
-          },
-          idProofDocumentUrl: {
-            type: "string",
-            description:
-              'Uploaded document — required when idProofType="other"',
-          },
-          emailVerified: { type: "boolean" },
-        },
-      },
-      Appointment: {
-        type: "object",
-        properties: {
-          _id: { type: "string" },
-          visitor: { type: "string" },
-          host: { type: "string" },
-          purpose: { type: "string" },
-          location: { type: "string" },
-          scheduledAt: { type: "string", format: "date-time" },
-          status: {
-            type: "string",
-            enum: [
-              "pending",
-              "approved",
-              "rejected",
-              "reverted",
-              "completed",
-              "cancelled",
-            ],
-          },
-          qrToken: { type: "string" },
-          notes: { type: "string" },
-          rejectionNote: { type: "string" },
-          rejectedBy: { type: "string" },
-          rejectedAt: { type: "string", format: "date-time" },
-          revertReason: { type: "string" },
-          revertRequirements: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                field: {
-                  type: "string",
-                  enum: [
-                    "name",
-                    "phone",
-                    "employment",
-                    "idProof",
-                    "document",
-                    "purpose",
-                    "scheduledAt",
-                    "location",
-                  ],
-                },
-                message: { type: "string" },
-              },
-            },
-          },
-          revertedBy: { type: "string" },
-          revertedAt: { type: "string", format: "date-time" },
-          approvedBy: { type: "string" },
-          approvedAt: { type: "string", format: "date-time" },
-          rescheduleHistory: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                oldTime: { type: "string", format: "date-time" },
-                newTime: { type: "string", format: "date-time" },
-                changedBy: { type: "string" },
-                changedAt: { type: "string", format: "date-time" },
-              },
-            },
-          },
-        },
-      },
-      Pass: {
-        type: "object",
-        properties: {
-          _id: { type: "string" },
-          appointment: { type: "string" },
-          visitor: { type: "string" },
-          passCode: { type: "string" },
-          qrToken: { type: "string" },
-          qrDataUrl: { type: "string" },
-          pdfUrl: { type: "string" },
-          validFrom: { type: "string", format: "date-time" },
-          validUntil: { type: "string", format: "date-time" },
-          status: {
-            type: "string",
-            enum: ["active", "used", "expired", "revoked"],
-          },
-          issuedBy: { type: "string" },
-        },
-      },
-      CheckLog: {
-        type: "object",
-        properties: {
-          _id: { type: "string" },
-          pass: { type: "string" },
-          visitor: { type: "string" },
-          action: { type: "string", enum: ["check-in", "check-out"] },
-          gate: { type: "string" },
-          scannedBy: { type: "string" },
-          timestamp: { type: "string", format: "date-time" },
-        },
-      },
-    },
-    responses: {
-      Unauthorized: { description: "Unauthorized" },
-      Forbidden: { description: "Forbidden" },
-      NotFound: { description: "Not found" },
-      BadRequest: { description: "Bad request" },
-      TooManyRequests: { description: "Too many requests" },
-    },
   },
   paths: {
     "/api/health": {
@@ -167,36 +33,32 @@ const swaggerSpec = {
     },
     "/api/auth/register": {
       post: {
-        summary: "Register user",
+        summary: "Register",
         tags: ["Auth"],
         responses: { 201: { description: "Created" } },
       },
     },
     "/api/auth/login": {
       post: {
-        summary: "Login → { user, token } + HttpOnly refresh cookie",
+        summary: "Login → { user, token } + refresh cookie",
         tags: ["Auth"],
-        responses: { 200: { description: "OK" } },
+        responses: {
+          200: { description: "OK" },
+          429: { description: "Locked/Throttled" },
+        },
       },
     },
     "/api/auth/refresh": {
       post: {
-        summary: "Rotate refresh session (HttpOnly cookie)",
-        description:
-          "Reads the `refreshToken` HttpOnly cookie automatically. Deletes old hash, issues new access + new refresh cookie. **No body needed.**",
+        summary: "Rotate refresh (cookie)",
         tags: ["Auth"],
-        responses: {
-          200: { description: "{ user, token }" },
-          401: { $ref: "#/components/responses/Unauthorized" },
-        },
+        responses: { 200: { description: "{ user, token }" } },
       },
     },
     "/api/auth/logout": {
       post: {
-        summary: "Logout — revoke current session",
+        summary: "Logout (cookie)",
         tags: ["Auth"],
-        description:
-          "Deletes refresh hash + clears cookie. **No body needed.**",
         responses: { 200: { description: "OK" } },
       },
     },
@@ -218,44 +80,50 @@ const swaggerSpec = {
     },
     "/api/auth/hosts": {
       get: {
-        summary: "Public employee hosts",
+        summary: "Employee hosts (public)",
         tags: ["Auth"],
         responses: { 200: { description: "OK" } },
       },
     },
     "/api/otp/send": {
       post: {
-        summary: "Send OTP (3 / 15 min / IP)",
+        summary: "Send OTP",
         tags: ["OTP"],
-        responses: {
-          200: { description: "Sent" },
-          429: { $ref: "#/components/responses/TooManyRequests" },
-        },
+        responses: { 200: { description: "Sent" } },
       },
     },
     "/api/otp/verify": {
       post: {
-        summary: "Verify OTP (5 / 15 min / IP; 3 wrong → 30-min block)",
+        summary: "Verify OTP → verificationToken",
         tags: ["OTP"],
-        responses: {
-          200: { description: "OK" },
-          400: { $ref: "#/components/responses/BadRequest" },
-          429: { $ref: "#/components/responses/TooManyRequests" },
-        },
+        responses: { 200: { description: "OK" } },
       },
     },
     "/api/visitors": {
       post: {
-        summary: "Create visitor (multipart: photo + idProofDocument)",
+        summary: "Create visitor",
         tags: ["Visitors"],
         security: [{ bearerAuth: [] }],
         responses: { 201: { description: "Created" } },
       },
       get: {
-        summary: "List / search visitors",
+        summary: "List visitors (paginated)",
         tags: ["Visitors"],
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: "OK" } },
+        parameters: [
+          { name: "q", in: "query", schema: { type: "string" } },
+          {
+            name: "page",
+            in: "query",
+            schema: { type: "integer", default: 1 },
+          },
+          {
+            name: "limit",
+            in: "query",
+            schema: { type: "integer", default: 20 },
+          },
+        ],
+        responses: { 200: { description: "{ visitors, pagination }" } },
       },
     },
     "/api/visitors/{id}": {
@@ -268,7 +136,7 @@ const swaggerSpec = {
     },
     "/api/appointments/pre-register": {
       post: {
-        summary: "Public pre-register (x-verification-token, multipart)",
+        summary: "Public pre-register (OTP-verified)",
         tags: ["Appointments"],
         security: [{ verificationToken: [] }],
         responses: { 201: { description: "Created" } },
@@ -282,10 +150,10 @@ const swaggerSpec = {
         responses: { 201: { description: "Created" } },
       },
       get: {
-        summary: "List appointments",
+        summary: "List appointments (paginated)",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: "OK" } },
+        responses: { 200: { description: "{ appointments, pagination }" } },
       },
     },
     "/api/appointments/{id}": {
@@ -306,7 +174,7 @@ const swaggerSpec = {
     },
     "/api/appointments/{id}/reject": {
       patch: {
-        summary: "Reject with note (final)",
+        summary: "Reject (auto-revokes pass)",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
         responses: { 200: { description: "OK" } },
@@ -314,15 +182,15 @@ const swaggerSpec = {
     },
     "/api/appointments/{id}/revert": {
       patch: {
-        summary: "Revert → resubmitToken + requirements",
+        summary: "Revert → resubmitToken (auto-revokes pass)",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: "{ appointment, resubmitToken }" } },
+        responses: { 200: { description: "OK" } },
       },
     },
     "/api/appointments/{id}/resubmit": {
       put: {
-        summary: "Resubmit reverted (public, x-resubmit-token)",
+        summary: "Resubmit (public, x-resubmit-token)",
         tags: ["Appointments"],
         security: [{ resubmitToken: [] }],
         responses: { 200: { description: "OK" } },
@@ -330,17 +198,15 @@ const swaggerSpec = {
     },
     "/api/appointments/{id}/reschedule": {
       patch: {
-        summary: "Reschedule → syncs active pass window",
+        summary: "Reschedule (syncs active pass window)",
         tags: ["Appointments"],
         security: [{ bearerAuth: [] }],
-        responses: {
-          200: { description: "{ appointment, passUpdated, pass? }" },
-        },
+        responses: { 200: { description: "OK" } },
       },
     },
     "/api/passes/issue": {
       post: {
-        summary: "Issue pass",
+        summary: "Issue pass (slot-aligned validity)",
         tags: ["Passes"],
         security: [{ bearerAuth: [] }],
         responses: { 201: { description: "Created" } },
@@ -348,7 +214,7 @@ const swaggerSpec = {
     },
     "/api/passes/{code}": {
       get: {
-        summary: "Get pass (public)",
+        summary: "Get pass (public, PII-trimmed)",
         tags: ["Passes"],
         responses: { 200: { description: "OK" } },
       },
@@ -375,16 +241,16 @@ const swaggerSpec = {
         security: [{ bearerAuth: [] }],
         responses: {
           200: { description: "OK" },
-          403: { $ref: "#/components/responses/Forbidden" },
+          403: { description: "Forbidden" },
         },
       },
     },
     "/api/checklogs": {
       get: {
-        summary: "List logs (admin + security)",
+        summary: "List logs (paginated)",
         tags: ["CheckLogs"],
         security: [{ bearerAuth: [] }],
-        responses: { 200: { description: "OK" } },
+        responses: { 200: { description: "{ logs, pagination }" } },
       },
     },
     "/api/reports/summary": {
@@ -397,35 +263,10 @@ const swaggerSpec = {
     },
     "/api/reports/export": {
       get: {
-        summary: "Export CSV",
-        description:
-          "**Precedence:** `from/to` > `(year+month)` > `year` > `month` > `day`.",
+        summary:
+          "CSV export (precedence: from/to > year+month > year > month > day)",
         tags: ["Reports"],
         security: [{ bearerAuth: [] }],
-        parameters: [
-          {
-            name: "type",
-            in: "query",
-            schema: { type: "string", enum: ["logs", "appointments"] },
-          },
-          { name: "day", in: "query", schema: { type: "string" } },
-          {
-            name: "month",
-            in: "query",
-            schema: { type: "integer", minimum: 1, maximum: 12 },
-          },
-          { name: "year", in: "query", schema: { type: "integer" } },
-          {
-            name: "from",
-            in: "query",
-            schema: { type: "string", format: "date" },
-          },
-          {
-            name: "to",
-            in: "query",
-            schema: { type: "string", format: "date" },
-          },
-        ],
         responses: { 200: { description: "CSV" } },
       },
     },

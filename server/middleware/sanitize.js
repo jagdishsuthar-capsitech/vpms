@@ -16,19 +16,15 @@ export default function sanitize(req, _res, next) {
   try { if (req.params) clean(req.params); } catch {}
   try { if (req.headers) clean(req.headers); } catch {}
 
-  // Express 5 — req.query is getter-only; build a sanitized copy then redefine
   let sanitized = {};
   try { sanitized = clean({ ...req.query }); } catch {}
 
   try {
     Object.defineProperty(req, 'query', {
-      value: sanitized,
-      writable: true,
-      configurable: true,
-      enumerable: true,
+      value: sanitized, writable: true, configurable: true, enumerable: true,
     });
   } catch {
-    try { req.query = sanitized; } catch { /* Express 5 non-configurable fallback */ }
+    try { req.query = sanitized; } catch {}
   }
   next();
 }

@@ -6,7 +6,7 @@ import { allow } from '../middleware/role.js';
 const router = Router();
 
 router.use(protect);
-
+// Admin gets 403 — security only
 router.post('/scan', allow('security'), scanQr);
 router.get('/', allow('admin', 'security'), getCheckLogs);
 

@@ -7,7 +7,6 @@ import { uploadVisitorFiles } from '../middleware/upload.js';
 const router = Router();
 
 router.use(protect);
-
 router.post('/', allow('admin', 'security', 'employee'), uploadVisitorFiles, createVisitor);
 router.get('/', allow('admin', 'security', 'employee'), getVisitors);
 router.get('/:id', allow('admin', 'security', 'employee'), getVisitor);

@@ -13,7 +13,6 @@ export const createPassPdf = (pass, visitor, host, qrDataUrl) =>
       const fileName = `${pass.passCode}.pdf`;
       const filePath = path.join(passesDir, fileName);
       const stream = fs.createWriteStream(filePath);
-
       doc.pipe(stream);
 
       doc.rect(0, 0, 420, 100).fill("#1e293b");

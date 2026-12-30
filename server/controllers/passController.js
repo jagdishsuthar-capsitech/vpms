@@ -13,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const issuePass = async (req, res) => {
   try {
-    const { appointmentId, validHours = 8 } = req.body;
+    const { appointmentId, validHours } = req.body;
     if (!appointmentId)
       return res.status(400).json({ message: "appointmentId is required" });
 
@@ -30,6 +30,17 @@ export const issuePass = async (req, res) => {
         });
     }
 
+    // ★ Duplicate prevention
+    const existingActive = await Pass.findOne({
+      appointment: appt._id,
+      status: "active",
+    });
+    if (existingActive) {
+      return res.status(409).json({
+        message: `Active pass already exists (${existingActive.passCode}). Revoke it first.`,
+      });
+    }
+
     const passCode = uuidv4().slice(0, 8).toUpperCase();
     const qrToken = uuidv4();
 
@@ -40,11 +51,26 @@ export const issuePass = async (req, res) => {
       appointment: appt._id.toString(),
     });
 
-    const now = new Date();
-    const validFrom = now;
-    const validUntil = new Date(
-      now.getTime() + Number(validHours) * 60 * 60 * 1000,
-    );
+    // ★ Slot-aligned validity window
+    const graceBefore = Number(process.env.PASS_GRACE_BEFORE_MIN) || 15;
+    const graceAfter = Number(process.env.PASS_GRACE_AFTER_MIN) || 30;
+
+    let validFrom, validUntil;
+    if (validHours) {
+      // Legacy override — explicit hours from now
+      validFrom = new Date();
+      validUntil = new Date(
+        validFrom.getTime() + Number(validHours) * 60 * 60 * 1000,
+      );
+    } else {
+      // Slot-aligned: [slotStart - graceBefore, slotEnd + graceAfter]
+      const slotStart = appt.scheduledAt;
+      const slotEnd =
+        appt.slotEnd ||
+        new Date(slotStart.getTime() + (appt.slotDurationMin || 15) * 60000);
+      validFrom = new Date(slotStart.getTime() - graceBefore * 60000);
+      validUntil = new Date(slotEnd.getTime() + graceAfter * 60000);
+    }
 
     const pass = await Pass.create({
       appointment: appt._id,
@@ -89,13 +115,24 @@ export const issuePass = async (req, res) => {
   }
 };
 
+// ★ PII trim + effective status
 export const getPassByCode = async (req, res) => {
   try {
     const pass = await Pass.findOne({ passCode: req.params.code.toUpperCase() })
-      .populate("visitor")
-      .populate("appointment");
+      .populate("visitor", "fullName photoUrl") // ← only these public fields
+      .populate({
+        path: "appointment",
+        select: "purpose location scheduledAt slotEnd status",
+        populate: { path: "host", select: "name" },
+      });
     if (!pass) return res.status(404).json({ message: "Pass not found" });
-    res.json({ pass });
+
+    // Compute effective status — active + past validUntil → expired
+    const passObj = pass.toObject();
+    if (passObj.status === "active" && passObj.validUntil < new Date()) {
+      passObj.status = "expired";
+    }
+    res.json({ pass: passObj });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

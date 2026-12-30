@@ -32,12 +32,12 @@ export const scanQr = async (req, res) => {
     });
 
     let action;
-    if (!lastLog || lastLog.action === "check-out") {
-      action = "check-in";
-    } else {
+    if (lastLog?.action === "check-in") {
       action = "check-out";
       pass.status = "used";
       await pass.save();
+    } else {
+      action = "check-in";
     }
 
     const log = await CheckLog.create({
@@ -72,13 +72,26 @@ export const getCheckLogs = async (req, res) => {
       }
     }
 
-    const logs = await CheckLog.find(filter)
-      .populate("visitor", "fullName email")
-      .populate("pass", "passCode")
-      .populate("scannedBy", "name email")
-      .sort({ timestamp: -1 });
+    // Pagination
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
 
-    res.json({ logs });
+    const [logs, total] = await Promise.all([
+      CheckLog.find(filter)
+        .populate("visitor", "fullName email")
+        .populate("pass", "passCode")
+        .populate("scannedBy", "name email")
+        .sort({ timestamp: -1 })
+        .skip(skip)
+        .limit(limit),
+      CheckLog.countDocuments(filter),
+    ]);
+
+    res.json({
+      logs,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

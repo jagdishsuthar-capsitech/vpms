@@ -49,8 +49,21 @@ export const getVisitors = async (req, res) => {
           ],
         }
       : {};
-    const visitors = await Visitor.find(filter).sort({ createdAt: -1 });
-    res.json({ visitors });
+
+    // Pagination
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const [visitors, total] = await Promise.all([
+      Visitor.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Visitor.countDocuments(filter),
+    ]);
+
+    res.json({
+      visitors,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
