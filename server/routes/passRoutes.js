@@ -8,12 +8,11 @@ const router = Router();
 // Visitor's own passes
 router.get('/my', protect, allow('visitor'), myPasses);
 
-// PUBLIC — pass lookup (secret-stripped) + PDF download
-router.get('/:code', getPassByCode);
-router.get('/:code/pdf', getPassPdf);
+router.use(protect);
+router.get('/:code', allow('visitor', 'admin', 'security', 'employee'), getPassByCode);
+router.get('/:code/pdf', allow('visitor', 'admin', 'security', 'employee'), getPassPdf);
 
 // ADMIN / SECURITY
-router.use(protect);
 router.post('/issue', allow('admin', 'security'), issuePass);
 router.patch('/:id/revoke', allow('admin', 'security'), revokePass);
 

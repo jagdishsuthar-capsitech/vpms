@@ -5,6 +5,17 @@ import User from "./models/User.js";
 import Visitor from "./models/Visitor.js";
 import Appointment from "./models/Appointment.js";
 
+if (process.env.NODE_ENV === "production") {
+  console.error("Refusing to seed a production database.");
+  process.exit(1);
+}
+if (process.env.SEED_CONFIRM !== "DELETE_AND_RECREATE_SEED_DATA") {
+  console.error(
+    'Set SEED_CONFIRM="DELETE_AND_RECREATE_SEED_DATA" to run the destructive seed.',
+  );
+  process.exit(1);
+}
+
 const run = async () => {
   await connectDB();
   await Promise.all([

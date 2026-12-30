@@ -125,13 +125,19 @@ export const issuePass = async (req, res) => {
 export const getPassByCode = async (req, res) => {
   try {
     const pass = await Pass.findOne({ passCode: req.params.code.toUpperCase() })
-      .populate("visitor", "fullName photoUrl")
+      .populate("visitor", "fullName photoUrl email")
       .populate({
         path: "appointment",
         select: "purpose location scheduledAt slotEnd status appointmentType",
         populate: { path: "host", select: "name" },
       });
     if (!pass) return res.status(404).json({ message: "Pass not found" });
+    if (
+      req.user.role === "visitor" &&
+      pass.visitor?.email !== req.user.email
+    ) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
 
     const passObj = pass.toObject();
     // Effective status
@@ -152,8 +158,14 @@ export const getPassPdf = async (req, res) => {
   try {
     const pass = await Pass.findOne({
       passCode: req.params.code.toUpperCase(),
-    });
+    }).populate("visitor", "email");
     if (!pass) return res.status(404).json({ message: "Pass not found" });
+    if (
+      req.user.role === "visitor" &&
+      pass.visitor?.email !== req.user.email
+    ) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
     if (!pass.pdfUrl)
       return res.status(404).json({ message: "PDF not available" });
     const filePath = path.join(__dirname, "..", pass.pdfUrl.replace(/^\//, ""));

@@ -157,8 +157,12 @@ export const preRegister = async (req, res) => {
       }
     }
 
-    const host = await User.findById(body.host);
-    if (!host) return res.status(400).json({ message: "Invalid host" });
+    const host = await User.findOne({
+      _id: body.host,
+      role: "employee",
+      isActive: true,
+    });
+    if (!host) return res.status(400).json({ message: "Invalid active employee host" });
 
     const scheduledAt = parseDate(body.scheduledAt);
     if (!scheduledAt)
@@ -226,7 +230,7 @@ export const preRegister = async (req, res) => {
     if (result.error) return res.status(409).json({ message: result.error });
     res.status(201).json(result);
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 400).json({ message: err.message });
   }
 };
 
@@ -247,8 +251,12 @@ export const createAppointment = async (req, res) => {
 
     const visitor = await Visitor.findById(visitorId);
     if (!visitor) return res.status(400).json({ message: "Visitor not found" });
-    const host = await User.findById(hostId);
-    if (!host) return res.status(400).json({ message: "Host not found" });
+    const host = await User.findOne({
+      _id: hostId,
+      role: "employee",
+      isActive: true,
+    });
+    if (!host) return res.status(400).json({ message: "Active employee host not found" });
 
     const scheduled = parseDate(scheduledAt);
     if (!scheduled)
@@ -391,6 +399,11 @@ export const approveAppointment = async (req, res) => {
       .populate("host");
     if (!appt)
       return res.status(404).json({ message: "Appointment not found" });
+    if (!["pending", "reverted"].includes(appt.status)) {
+      return res.status(409).json({
+        message: "Only pending or reverted appointments can be approved",
+      });
+    }
 
     appt.status = "approved";
     appt.approvedBy = req.user._id;
@@ -422,6 +435,11 @@ export const rejectAppointment = async (req, res) => {
       .populate("host");
     if (!appt)
       return res.status(404).json({ message: "Appointment not found" });
+    if (["completed", "cancelled", "rejected"].includes(appt.status)) {
+      return res.status(409).json({
+        message: "This appointment cannot be rejected",
+      });
+    }
 
     const note = (req.body.note || "").trim() || "No reason provided";
 
@@ -459,6 +477,11 @@ export const revertAppointment = async (req, res) => {
       .populate("host");
     if (!appt)
       return res.status(404).json({ message: "Appointment not found" });
+    if (!["pending", "approved"].includes(appt.status)) {
+      return res.status(409).json({
+        message: "Only pending or approved appointments can be reverted",
+      });
+    }
 
     const reason = (req.body.reason || "").trim() || "No reason provided";
 
@@ -506,7 +529,7 @@ export const revertAppointment = async (req, res) => {
 
     res.json({ appointment: appt, resubmitToken });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 400).json({ message: err.message });
   }
 };
 
@@ -552,27 +575,15 @@ export const resubmitAppointment = async (req, res) => {
     if (errors.length)
       return res.status(400).json({ message: errors.join("; ") });
 
-    if (body.scheduledAt) {
-      const newTime = parseDate(body.scheduledAt);
-      if (!newTime)
-        return res.status(400).json({ message: "Invalid scheduledAt" });
-      if (newTime <= new Date()) {
-        return res
-          .status(400)
-          .json({ message: "scheduledAt must be in the future" });
-      }
-      const conflict = await findConflict(
-        appt.host,
-        newTime,
-        appt.slotDurationMin || 15,
-        appt.bufferMin || 5,
-        appt._id,
-      );
-      if (conflict) {
-        return res.status(409).json({
-          message: `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
-        });
-      }
+    const effectiveTime = body.scheduledAt
+      ? parseDate(body.scheduledAt)
+      : appt.scheduledAt;
+    if (body.scheduledAt && !effectiveTime)
+      return res.status(400).json({ message: "Invalid scheduledAt" });
+    if (!effectiveTime || effectiveTime <= new Date()) {
+      return res
+        .status(400)
+        .json({ message: "scheduledAt must be in the future" });
     }
 
     if (body.fullName) visitor.fullName = body.fullName;
@@ -606,13 +617,29 @@ export const resubmitAppointment = async (req, res) => {
           });
       }
     }
-    await visitor.save();
+    await withHostLock(appt.host, async () => {
+      const conflict = await findConflict(
+        appt.host,
+        effectiveTime,
+        appt.slotDurationMin || 15,
+        appt.bufferMin || 5,
+        appt._id,
+      );
+      if (conflict) {
+        const error = new Error(
+          `Slot conflict: host is booked at ${conflict.scheduledAt.toISOString()}`,
+        );
+        error.status = 409;
+        throw error;
+      }
 
-    if (body.purpose) appt.purpose = body.purpose;
-    if (body.scheduledAt) appt.scheduledAt = new Date(body.scheduledAt);
-    if (body.location !== undefined) appt.location = body.location;
-    appt.status = "pending";
-    await appt.save();
+      await visitor.save();
+      if (body.purpose) appt.purpose = body.purpose;
+      if (body.scheduledAt) appt.scheduledAt = effectiveTime;
+      if (body.location !== undefined) appt.location = body.location;
+      appt.status = "pending";
+      await appt.save();
+    });
 
     try {
       const host = await User.findById(appt.host);
@@ -630,7 +657,7 @@ export const resubmitAppointment = async (req, res) => {
 
     res.json({ appointment: appt, visitor });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(err.status || 400).json({ message: err.message });
   }
 };
 

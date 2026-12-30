@@ -5,7 +5,8 @@ import Visitor from "../models/Visitor.js";
 import { parseDate } from "../utils/parseDate.js";
 
 function escapeCsv(v) {
-  const s = String(v ?? "");
+  let s = String(v ?? "");
+  if (/^[=+@-]/.test(s)) s = `'${s}`;
   if (s.includes(",") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`;
   }

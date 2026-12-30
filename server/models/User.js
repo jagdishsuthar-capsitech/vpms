@@ -20,21 +20,19 @@ const userSchema = new mongoose.Schema(
       default: 'visitor',
     },
 
-    // Public registrations start unverified
     emailVerified: { type: Boolean, default: false },
-
-    // Admin can deactivate a user (checked in protect middleware)
     isActive: { type: Boolean, default: true },
 
-    // Password reset OTP — inline on user doc (separate from login OTPs)
+    // Password reset — code + per-email throttle
     passwordResetCodeHash: { type: String, select: false },
     passwordResetExpires: { type: Date, select: false },
+    passwordResetAttempts: { type: Number, default: 0, select: false },
+    passwordResetBlockedUntil: { type: Date, default: null, select: false },
 
     // Per-email login throttle
     failedLoginAttempts: { type: Number, default: 0, select: false },
     lockUntil: { type: Date, default: null, select: false },
     lastFailedLogin: { type: Date, default: null, select: false },
-    // Exponential backoff: track how many times we've locked this account
     lockoutCount: { type: Number, default: 0, select: false },
 
     // Per-device refresh sessions

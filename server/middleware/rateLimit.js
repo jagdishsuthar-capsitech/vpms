@@ -16,7 +16,7 @@ export const authLimiter = rateLimit({
   ...base,
   windowMs: 15 * 60 * 1000,
   max: 10,
-  skipSuccessfulRequests: true, // only failures count
+  skipSuccessfulRequests: true,
   handler: reject("Too many auth attempts. Please try again later."),
 });
 

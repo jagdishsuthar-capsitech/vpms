@@ -9,6 +9,10 @@ export const protect = async (req, res, next) => {
       return res.status(401).json({ message: "Not authorized, no token" });
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.type !== "access") {
+      return res.status(401).json({ message: "Invalid token type" });
+    }
+
     const user = await User.findById(decoded.id);
     if (!user) return res.status(401).json({ message: "User not found" });
     if (user.isActive === false) {

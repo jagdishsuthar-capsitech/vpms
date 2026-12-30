@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import User from "../models/User.js";
 
 export const listUsers = async (req, res) => {
@@ -51,17 +52,36 @@ export const changeRole = async (req, res) => {
     if (!["visitor", "employee", "security", "admin"].includes(role)) {
       return res.status(400).json({ message: "Invalid role" });
     }
-    // Prevent admin from demoting themselves if last admin
     if (req.params.id === String(req.user._id) && role !== "admin") {
-      const admins = await User.countDocuments({
-        role: "admin",
-        isActive: true,
-      });
-      if (admins <= 1) {
-        return res
-          .status(400)
-          .json({ message: "Cannot demote the last active admin" });
+      const session = await mongoose.startSession();
+      let user;
+      try {
+        await session.withTransaction(async () => {
+          const admins = await User.countDocuments(
+            { role: "admin", isActive: true },
+            { session },
+          );
+          if (admins <= 1) {
+            throw new Error("Cannot demote the last active admin");
+          }
+          user = await User.findByIdAndUpdate(
+            req.params.id,
+            { role },
+            { new: true, session },
+          );
+        });
+      } finally {
+        await session.endSession();
       }
+      if (!user) return res.status(404).json({ message: "User not found" });
+      return res.json({
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+        },
+      });
     }
     const user = await User.findByIdAndUpdate(
       req.params.id,
@@ -121,17 +141,37 @@ export const toggleActive = async (req, res) => {
     if (typeof isActive !== "boolean") {
       return res.status(400).json({ message: "isActive must be boolean" });
     }
-    // Prevent admin from deactivating themselves if last admin
     if (req.params.id === String(req.user._id) && !isActive) {
-      const admins = await User.countDocuments({
-        role: "admin",
-        isActive: true,
-      });
-      if (admins <= 1) {
-        return res
-          .status(400)
-          .json({ message: "Cannot deactivate the last active admin" });
+      const session = await mongoose.startSession();
+      let user;
+      try {
+        await session.withTransaction(async () => {
+          const admins = await User.countDocuments(
+            { role: "admin", isActive: true },
+            { session },
+          );
+          if (admins <= 1) {
+            throw new Error("Cannot deactivate the last active admin");
+          }
+          user = await User.findByIdAndUpdate(
+            req.params.id,
+            { isActive },
+            { new: true, session },
+          );
+        });
+      } finally {
+        await session.endSession();
       }
+      if (!user) return res.status(404).json({ message: "User not found" });
+      return res.json({
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          isActive: user.isActive,
+        },
+      });
     }
     const user = await User.findByIdAndUpdate(
       req.params.id,
